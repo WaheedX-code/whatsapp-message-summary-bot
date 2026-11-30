@@ -1,0 +1,213 @@
+// WhatsApp group summary bot — entry point.
+// Connects with Baileys (WhatsApp Web protocol), stores every group text
+// message in SQLite, and answers !summary / !digest / !help in the group.
+
+require('dotenv').config();
+const pino = require('pino');
+const cron = require('node-cron');
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion,
+  DisconnectReason,
+} = require('@whiskeysockets/baileys');
+
+const Store = require('./store');
+const { handleCommand, runSummary } = require('./commands');
+
+const config = {
+  phoneNumber: (process.env.PHONE_NUMBER || '').replace(/[^0-9]/g, ''),
+  llm: {
+    apiKey: process.env.OPENAI_API_KEY || '',
+    baseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
+    model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+  },
+  digestTime: (process.env.DIGEST_TIME || '').trim(),
+  groupAllowlist: (process.env.GROUP_JIDS || '')
+    .split(',')
+    .map((j) => j.trim())
+    .filter(Boolean),
+  dbPath: process.env.DB_PATH || './data/messages.db',
+  authDir: process.env.AUTH_DIR || './auth',
+};
+
+if (!config.llm.apiKey) {
+  console.error('Missing OPENAI_API_KEY in .env — copy .env.example to .env and fill it in.');
+  process.exit(1);
+}
+
+const store = new Store(config.dbPath);
+let sock = null;
+
+// Pull the readable text out of a message (plain text, or a media caption).
+function extractText(msg) {
+  const m = msg.message;
+  if (!m) return null;
+  const inner = m.ephemeralMessage ? m.ephemeralMessage.message : m;
+  if (!inner) return null;
+  if (inner.conversation) return inner.conversation;
+  if (inner.extendedTextMessage && inner.extendedTextMessage.text) {
+    return inner.extendedTextMessage.text;
+  }
+  const media = inner.imageMessage || inner.videoMessage || inner.documentMessage;
+  return media && media.caption ? media.caption : null;
+}
+
+function extractMentions(msg) {
+  const m = msg.message;
+  if (!m) return [];
+  const inner = m.ephemeralMessage ? m.ephemeralMessage.message : m;
+  const ctx = inner && inner.extendedTextMessage && inner.extendedTextMessage.contextInfo;
+  return (ctx && ctx.mentionedJid) || [];
+}
+
+function isAllowedGroup(groupJid) {
+  return config.groupAllowlist.length === 0 || config.groupAllowlist.includes(groupJid);
+}
+
+async function connect() {
+  const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
+  const { version } = await fetchLatestBaileysVersion();
+
+  sock = makeWASocket({
+    version,
+    auth: state,
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false,
+    browser: ['Summary Bot', 'Chrome', '1.0'],
+  });
+
+  sock.ev.on('creds.update', saveCreds);
+
+  // Register the connection handler BEFORE asking for a pairing code: if the
+  // connection drops while the code is being requested, the close event must
+  // still reach us so we can reconnect.
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect } = update;
+    if (connection === 'open') {
+      console.log('Connected to WhatsApp as ' + (sock.user ? sock.user.id : 'bot'));
+    }
+    if (connection === 'close') {
+      const statusCode = lastDisconnect && lastDisconnect.error
+        ? lastDisconnect.error.output && lastDisconnect.error.output.statusCode
+        : null;
+      if (statusCode === DisconnectReason.loggedOut) {
+        console.error('Logged out. Delete the auth folder and link the number again.');
+        process.exit(1);
+      }
+      console.log('Connection closed, reconnecting…');
+      setTimeout(connect, 5000);
+    }
+  });
+
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (type !== 'notify') return;
+    for (const msg of messages) {
+      try {
+        await handleIncoming(msg);
+      } catch (err) {
+        console.error('Failed to handle a message:', err.message);
+      }
+    }
+  });
+
+  // First run: link the second number with a pairing code (no QR needed).
+  if (!state.creds.registered) {
+    if (!config.phoneNumber) {
+      console.error('First run: set PHONE_NUMBER in .env to the bot number (country code, no + or spaces).');
+      process.exit(1);
+    }
+    try {
+      const code = await sock.requestPairingCode(config.phoneNumber);
+      console.log('\n==================================================');
+      console.log('  Pairing code for +' + config.phoneNumber + ': ' + code);
+      console.log('  On the bot phone: WhatsApp > Settings > Linked Devices');
+      console.log('  > Link a Device > Link with phone number instead,');
+      console.log('  then enter the code above.');
+      console.log('==================================================\n');
+    } catch (err) {
+      console.error('Could not request a pairing code:', err.message);
+    }
+  }
+}
+
+async function handleIncoming(msg) {
+  if (!msg.message || msg.key.fromMe) return; // skip the bot's own messages
+  const groupJid = msg.key.remoteJid;
+  if (!groupJid || !groupJid.endsWith('@g.us')) return; // groups only
+  if (!isAllowedGroup(groupJid)) return;
+
+  const text = extractText(msg);
+  if (!text) return; // no readable text (sticker, voice note without caption, …)
+
+  const senderJid = msg.key.participant || msg.key.remoteJid;
+  const senderName = msg.pushName || senderJid.split('@')[0];
+  const timestamp = msg.messageTimestamp
+    ? Number(msg.messageTimestamp) * 1000
+    : Date.now();
+
+  store.addMessage({
+    id: msg.key.id,
+    groupJid,
+    senderJid,
+    senderName,
+    timestamp,
+    text,
+    mentionedJids: extractMentions(msg),
+  });
+
+  // Commands are answered in the group they were sent in.
+  if (text.trim().startsWith('!')) {
+    await handleCommand({
+      sock,
+      store,
+      config: config.llm,
+      groupJid,
+      senderJid,
+      senderName,
+      text,
+      msg,
+    });
+  }
+}
+
+// Optional daily digest: one summary per group with new messages, at DIGEST_TIME.
+function scheduleDigest() {
+  if (!config.digestTime) {
+    console.log('Daily digest is off (DIGEST_TIME not set).');
+    return;
+  }
+  const match = config.digestTime.match(/^(\d{2}):(\d{2})$/);
+  if (!match) {
+    console.error('DIGEST_TIME must look like 08:00 — daily digest disabled.');
+    return;
+  }
+  const [, hh, mm] = match;
+  cron.schedule(`${mm} ${hh} * * *`, async () => {
+    console.log('Running daily digest…');
+    for (const groupJid of store.getGroupsWithNewMessages()) {
+      if (!isAllowedGroup(groupJid)) continue;
+      try {
+        await runSummary({
+          sock,
+          store,
+          config: config.llm,
+          groupJid,
+          senderJid: '',
+          senderName: 'the group',
+          text: '',
+          msg: null,
+        }, { title: 'Daily digest' });
+      } catch (err) {
+        console.error('Digest failed for ' + groupJid + ':', err.message);
+      }
+    }
+  });
+  console.log('Daily digest scheduled for ' + config.digestTime + ' every day.');
+}
+
+scheduleDigest();
+connect().catch((err) => {
+  console.error('Failed to start:', err.message);
+  process.exit(1);
+});
