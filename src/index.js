@@ -38,6 +38,33 @@ if (!config.llm.apiKey) {
 
 const store = new Store(config.dbPath);
 let sock = null;
+let pairingRounds = 0;
+const MAX_PAIRING_ROUNDS = 3;
+
+// Ask WhatsApp for a pairing code, retrying a few times: the request can
+// fail if the connection drops mid-handshake.
+async function requestPairingCode() {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const code = await sock.requestPairingCode(config.phoneNumber);
+      console.log('\n==================================================');
+      console.log('  Pairing code for +' + config.phoneNumber + ': ' + code);
+      console.log('  On the bot phone: WhatsApp > Settings > Linked Devices');
+      console.log('  > Link a Device > Link with phone number instead,');
+      console.log('  then enter the code above.');
+      console.log('==================================================\n');
+      return;
+    } catch (err) {
+      console.error(`Pairing code request failed (attempt ${attempt}/3): ${err.message}`);
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 5000));
+    }
+  }
+  console.error(
+    'Could not get a pairing code. Check that PHONE_NUMBER in .env is your ' +
+    'real second number (country code, no + or spaces) and that the number ' +
+    'has an active WhatsApp account.'
+  );
+}
 
 // Pull the readable text out of a message (plain text, or a media caption).
 function extractText(msg) {
@@ -86,13 +113,31 @@ async function connect() {
     const { connection, lastDisconnect } = update;
     if (connection === 'open') {
       console.log('Connected to WhatsApp as ' + (sock.user ? sock.user.id : 'bot'));
+      // First run: the pairing code can only be requested once the
+      // connection is open — asking earlier fails with "Connection Closed".
+      if (!state.creds.registered && pairingRounds < MAX_PAIRING_ROUNDS) {
+        pairingRounds += 1;
+        requestPairingCode();
+      }
     }
     if (connection === 'close') {
       const statusCode = lastDisconnect && lastDisconnect.error
         ? lastDisconnect.error.output && lastDisconnect.error.output.statusCode
         : null;
-      if (statusCode === DisconnectReason.loggedOut) {
+      // Only an already-registered account can be "logged out". On a first
+      // run the close just means pairing did not complete — reconnect and
+      // try again instead of telling the user to delete the auth folder.
+      if (statusCode === DisconnectReason.loggedOut && state.creds.registered) {
         console.error('Logged out. Delete the auth folder and link the number again.');
+        process.exit(1);
+      }
+      if (!state.creds.registered && pairingRounds >= MAX_PAIRING_ROUNDS) {
+        console.error(
+          'Could not link the number. Check that PHONE_NUMBER in .env is ' +
+          'your real second number (country code, no + or spaces) and that ' +
+          'the number has an active WhatsApp account, then delete the auth ' +
+          'folder and run npm start again.'
+        );
         process.exit(1);
       }
       console.log('Connection closed, reconnecting…');
@@ -112,22 +157,11 @@ async function connect() {
   });
 
   // First run: link the second number with a pairing code (no QR needed).
-  if (!state.creds.registered) {
-    if (!config.phoneNumber) {
-      console.error('First run: set PHONE_NUMBER in .env to the bot number (country code, no + or spaces).');
-      process.exit(1);
-    }
-    try {
-      const code = await sock.requestPairingCode(config.phoneNumber);
-      console.log('\n==================================================');
-      console.log('  Pairing code for +' + config.phoneNumber + ': ' + code);
-      console.log('  On the bot phone: WhatsApp > Settings > Linked Devices');
-      console.log('  > Link a Device > Link with phone number instead,');
-      console.log('  then enter the code above.');
-      console.log('==================================================\n');
-    } catch (err) {
-      console.error('Could not request a pairing code:', err.message);
-    }
+  // The code itself is requested once the connection opens (see above) —
+  // asking before that fails with "Connection Closed".
+  if (!state.creds.registered && !config.phoneNumber) {
+    console.error('First run: set PHONE_NUMBER in .env to the bot number (country code, no + or spaces).');
+    process.exit(1);
   }
 }
 
