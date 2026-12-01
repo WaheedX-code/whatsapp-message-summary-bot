@@ -8,6 +8,7 @@ const cron = require('node-cron');
 const {
   default: makeWASocket,
   useMultiFileAuthState,
+  fetchLatestWaWebVersion,
   fetchLatestBaileysVersion,
   DisconnectReason,
 } = require('@whiskeysockets/baileys');
@@ -43,8 +44,23 @@ const MAX_PAIRING_ROUNDS = 3;
 let consecutiveCloses = 0;
 const MAX_CONSECUTIVE_CLOSES = 6;
 
-// Ask WhatsApp for a pairing code, retrying a few times: the request can
-// fail if the connection drops mid-handshake.
+// Pick the WhatsApp Web client version to report. WhatsApp rejects a stale
+// version with 405 "Connection Failure" before the connection ever opens.
+// The live version from web.whatsapp.com is the freshest; the version file
+// in the Baileys repo lags behind it, so try the live one first. Both
+// helpers swallow their own errors and return isLatest: false on failure,
+// so check that flag — never silently fall back to the stale bundled one.
+async function resolveWaVersion() {
+  for (const fetchIt of [fetchLatestWaWebVersion, fetchLatestBaileysVersion]) {
+    try {
+      const r = await fetchIt();
+      if (r && r.isLatest) return r.version;
+    } catch {
+      // try the next source
+    }
+  }
+  return undefined; // Baileys falls back to its bundled version
+}
 async function requestPairingCode() {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -97,7 +113,11 @@ function isAllowedGroup(groupJid) {
 async function connect() {
   console.log('Connecting to WhatsApp…');
   const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await resolveWaVersion();
+  console.log(
+    'Using WhatsApp Web version ' +
+    (version ? version.join('.') : '(bundled default — live version fetch failed)')
+  );
 
   sock = makeWASocket({
     version,
@@ -132,6 +152,13 @@ async function connect() {
         ? lastDisconnect.error.message
         : 'unknown reason';
       consecutiveCloses += 1;
+      // 405 means WhatsApp rejected the web client version as stale. The
+      // next run re-fetches the newest live version, so this should clear
+      // on its own — if it keeps happening, the live version fetch itself
+      // is failing (check the "Using WhatsApp Web version" line above).
+      if (statusCode === 405) {
+        console.error('WhatsApp rejected the web client version (405). Retrying with a fresh version fetch…');
+      }
       // Only an already-registered account can be "logged out". On a first
       // run the close just means pairing did not complete — reconnect and
       // try again instead of telling the user to delete the auth folder.
