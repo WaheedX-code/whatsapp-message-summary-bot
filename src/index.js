@@ -40,6 +40,8 @@ const store = new Store(config.dbPath);
 let sock = null;
 let pairingRounds = 0;
 const MAX_PAIRING_ROUNDS = 3;
+let consecutiveCloses = 0;
+const MAX_CONSECUTIVE_CLOSES = 6;
 
 // Ask WhatsApp for a pairing code, retrying a few times: the request can
 // fail if the connection drops mid-handshake.
@@ -93,6 +95,7 @@ function isAllowedGroup(groupJid) {
 }
 
 async function connect() {
+  console.log('Connecting to WhatsApp…');
   const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
   const { version } = await fetchLatestBaileysVersion();
 
@@ -112,6 +115,7 @@ async function connect() {
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect } = update;
     if (connection === 'open') {
+      consecutiveCloses = 0;
       console.log('Connected to WhatsApp as ' + (sock.user ? sock.user.id : 'bot'));
       // First run: the pairing code can only be requested once the
       // connection is open — asking earlier fails with "Connection Closed".
@@ -124,6 +128,10 @@ async function connect() {
       const statusCode = lastDisconnect && lastDisconnect.error
         ? lastDisconnect.error.output && lastDisconnect.error.output.statusCode
         : null;
+      const errMsg = lastDisconnect && lastDisconnect.error
+        ? lastDisconnect.error.message
+        : 'unknown reason';
+      consecutiveCloses += 1;
       // Only an already-registered account can be "logged out". On a first
       // run the close just means pairing did not complete — reconnect and
       // try again instead of telling the user to delete the auth folder.
@@ -140,7 +148,21 @@ async function connect() {
         );
         process.exit(1);
       }
-      console.log('Connection closed, reconnecting…');
+      // If the connection never opens at all, looping forever hides the
+      // cause — stop after a few tries and say what to check.
+      if (!state.creds.registered && consecutiveCloses >= MAX_CONSECUTIVE_CLOSES) {
+        console.error(
+          'Could not reach WhatsApp after several tries. This is usually ' +
+          'the network, not the bot. Check: (1) open https://web.whatsapp.com ' +
+          'in this PC\'s browser — if it does not load, the network is ' +
+          'blocking WhatsApp Web; (2) turn off any VPN and check Windows ' +
+          'Firewall is not blocking Node.js; (3) try a different network, ' +
+          'e.g. your phone hotspot. Then delete the auth folder and run ' +
+          'npm start again.'
+        );
+        process.exit(1);
+      }
+      console.log(`Connection closed (${statusCode || 'no code'}: ${errMsg}), reconnecting… [${consecutiveCloses}/${MAX_CONSECUTIVE_CLOSES}]`);
       setTimeout(connect, 5000);
     }
   });
