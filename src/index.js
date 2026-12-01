@@ -5,6 +5,7 @@
 require('dotenv').config();
 const pino = require('pino');
 const cron = require('node-cron');
+const qrcode = require('qrcode-terminal');
 const {
   default: makeWASocket,
   useMultiFileAuthState,
@@ -140,7 +141,8 @@ async function connect() {
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
-    printQRInTerminal: config.loginMethod === 'qr',
+    // printQRInTerminal is deprecated in Baileys 6.7 and prints nothing —
+    // the QR is rendered from the connection.update event instead (below).
     browser: ['Summary Bot', 'Chrome', '1.0'],
     // Each QR ref (and the pairing-code window with it) lives this long
     // before Baileys moves to the next ref — 5 minutes gives him time to
@@ -163,13 +165,15 @@ async function connect() {
     // The first QR event proves the handshake is done and the socket can
     // send — asking earlier fails with "Connection Closed", and waiting
     // for 'open' never works, because 'open' only fires after pairing.
-    // In QR mode there is nothing to ask for: Baileys prints the QR
-    // itself (printQRInTerminal above) and the phone scans it.
+    // In QR mode the QR string arrives here and is rendered to the
+    // terminal directly (Baileys' printQRInTerminal is deprecated and
+    // prints nothing), then the phone scans it.
     if (qr && !state.creds.registered && !pairingRequestedThisSocket && pairingRounds < MAX_PAIRING_ROUNDS) {
       pairingRequestedThisSocket = true;
       pairingRounds += 1;
       if (config.loginMethod === 'qr') {
-        console.log('\nScan the QR code above with the bot phone: WhatsApp > Settings > Linked Devices > Link a Device.\n');
+        console.log('\nScan this QR code with the bot phone: WhatsApp > Settings > Linked Devices > Link a Device.\n');
+        qrcode.generate(qr, { small: true });
       } else {
         requestPairingCode();
       }
