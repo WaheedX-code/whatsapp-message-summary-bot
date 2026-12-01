@@ -251,10 +251,16 @@ async function connect() {
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
+    // Live messages arrive as 'notify'. Messages shared with the bot when
+    // it was added to the group (WhatsApp's "send message history") arrive
+    // as a history batch ('append') — store those too, or the bot only
+    // ever sees messages sent after it joined.
+    if (type !== 'notify' && type !== 'append') return;
     for (const msg of messages) {
       try {
-        await handleIncoming(msg);
+        // Only live messages can trigger commands: an old !summary sitting
+        // in shared history must not fire a fresh summary.
+        await handleIncoming(msg, { allowCommands: type === 'notify' });
       } catch (err) {
         console.error('Failed to handle a message:', err.message);
       }
@@ -272,7 +278,7 @@ async function connect() {
   }
 }
 
-async function handleIncoming(msg) {
+async function handleIncoming(msg, { allowCommands = true } = {}) {
   if (!msg.message || msg.key.fromMe) return; // skip the bot's own messages
   const groupJid = msg.key.remoteJid;
   if (!groupJid || !groupJid.endsWith('@g.us')) return; // groups only
@@ -297,8 +303,9 @@ async function handleIncoming(msg) {
     mentionedJids: extractMentions(msg),
   });
 
-  // Commands are answered in the group they were sent in.
-  if (text.trim().startsWith('!')) {
+  // Commands are answered in the group they were sent in (live only —
+  // see the messages.upsert handler above).
+  if (allowCommands && text.trim().startsWith('!')) {
     await handleCommand({
       sock,
       store,

@@ -11,7 +11,7 @@ const HELP_TEXT =
   `*!summary <n>* — summarize the last n messages, e.g. \`!summary 200\`\n` +
   `*!digest* — same as !summary, for the daily digest\n` +
   `*!help* — show this message\n\n` +
-  `The bot only reads messages sent after it joined the group. Summaries list main topics, decisions, action items, unanswered questions, mentions of you, and key contributors.`;
+  `The bot reads messages sent after it joined the group, plus any recent history shared with it when it was added. Summaries list main topics, decisions, action items, unanswered questions, mentions of you, and key contributors.`;
 
 function parseCommand(text) {
   const t = (text || '').trim();
@@ -40,7 +40,7 @@ async function runSummary(ctx, { limit, title } = {}) {
   if (messages.length === 0) {
     await sock.sendMessage(
       groupJid,
-      { text: 'Nothing new to summarize yet — I only see messages sent after I joined the group.' },
+      { text: 'Nothing new to summarize yet — I only see messages sent after I joined the group, plus any history shared when I was added.' },
       msg ? { quoted: msg } : undefined
     );
     return;
