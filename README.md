@@ -51,6 +51,25 @@ Link the number:
 
 The bot stays logged in after that — you only do this once.
 
+> **Enter the code as soon as it appears.** Each code only works while the
+> bot run that printed it is alive — if the bot restarts or prints a new
+> code, the old one stops working and WhatsApp says "Couldn't link device".
+
+### If the pairing code doesn't work
+
+- **Use the QR code instead.** Set `LOGIN_METHOD=qr` in `.env`, delete the
+  `auth` folder, and run `npm start` again. The bot prints a QR code in the
+  terminal — scan it with the bot phone's WhatsApp (Settings → Linked
+  Devices → Link a Device). The QR refreshes itself, so there is no code
+  to mistype or expire.
+- **If WhatsApp asks for a 6-digit PIN after the code**, that is the
+  two-step verification PIN for that number — enter it to finish linking.
+- **Check linked devices.** WhatsApp allows at most 4 linked devices per
+  account. On the bot phone, open Linked Devices and remove any old ones
+  you no longer use, then try again.
+- **Use the right WhatsApp.** The code must be entered in the WhatsApp
+  logged into the bot's second number, not your main number's WhatsApp.
+
 ## Adding the bot to the group
 
 Add the bot's number to the group the same way you would add any contact.

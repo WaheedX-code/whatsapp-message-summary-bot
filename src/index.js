@@ -30,6 +30,9 @@ const config = {
     .filter(Boolean),
   dbPath: process.env.DB_PATH || './data/messages.db',
   authDir: process.env.AUTH_DIR || './auth',
+  // How to link the second number on first run: 'code' prints a pairing
+  // code to type into the phone, 'qr' prints a QR code to scan instead.
+  loginMethod: (process.env.LOGIN_METHOD || 'code').trim().toLowerCase(),
 };
 
 if (!config.llm.apiKey) {
@@ -84,6 +87,8 @@ async function requestPairingCode() {
       console.log('  On the bot phone: WhatsApp > Settings > Linked Devices');
       console.log('  > Link a Device > Link with phone number instead,');
       console.log('  then enter the code above.');
+      console.log('  Enter it now — this code stops working if the bot');
+      console.log('  restarts or prints a new code.');
       console.log('==================================================\n');
       return;
     } catch (err) {
@@ -135,12 +140,12 @@ async function connect() {
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
-    printQRInTerminal: false,
+    printQRInTerminal: config.loginMethod === 'qr',
     browser: ['Summary Bot', 'Chrome', '1.0'],
     // Each QR ref (and the pairing-code window with it) lives this long
-    // before Baileys moves to the next ref — 2 minutes gives him time to
+    // before Baileys moves to the next ref — 5 minutes gives him time to
     // see the code and type it into the phone.
-    qrTimeout: 120000,
+    qrTimeout: 300000,
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -158,10 +163,16 @@ async function connect() {
     // The first QR event proves the handshake is done and the socket can
     // send — asking earlier fails with "Connection Closed", and waiting
     // for 'open' never works, because 'open' only fires after pairing.
+    // In QR mode there is nothing to ask for: Baileys prints the QR
+    // itself (printQRInTerminal above) and the phone scans it.
     if (qr && !state.creds.registered && !pairingRequestedThisSocket && pairingRounds < MAX_PAIRING_ROUNDS) {
       pairingRequestedThisSocket = true;
       pairingRounds += 1;
-      requestPairingCode();
+      if (config.loginMethod === 'qr') {
+        console.log('\nScan the QR code above with the bot phone: WhatsApp > Settings > Linked Devices > Link a Device.\n');
+      } else {
+        requestPairingCode();
+      }
     }
     if (connection === 'close') {
       const statusCode = lastDisconnect && lastDisconnect.error
