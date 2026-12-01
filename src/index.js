@@ -51,17 +51,28 @@ const MAX_CONSECUTIVE_CLOSES = 6;
 // The live version from web.whatsapp.com is the freshest; the version file
 // in the Baileys repo lags behind it, so try the live one first. Both
 // helpers swallow their own errors and return isLatest: false on failure,
-// so check that flag — never silently fall back to the stale bundled one.
+// so check that flag — and never fall back to the version bundled with
+// Baileys, which is older than what WhatsApp accepts.
+// Last live version seen working (1 Dec 2026). Used only if both live
+// sources fail.
+const LAST_KNOWN_WA_VERSION = [2, 3000, 1056658690];
+
 async function resolveWaVersion() {
-  for (const fetchIt of [fetchLatestWaWebVersion, fetchLatestBaileysVersion]) {
-    try {
-      const r = await fetchIt();
-      if (r && r.isLatest) return r.version;
-    } catch {
-      // try the next source
+  const sources = [
+    [fetchLatestWaWebVersion, 'live (web.whatsapp.com)'],
+    [fetchLatestBaileysVersion, 'Baileys repo'],
+  ];
+  for (const [fetchIt, label] of sources) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const r = await fetchIt({ timeout: 10000 });
+        if (r && r.isLatest) return { version: r.version, source: label };
+      } catch {
+        // retry, then try the next source
+      }
     }
   }
-  return undefined; // Baileys falls back to its bundled version
+  return { version: LAST_KNOWN_WA_VERSION, source: 'last known good' };
 }
 async function requestPairingCode() {
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -117,11 +128,8 @@ async function connect() {
   console.log('Connecting to WhatsApp…');
   pairingRequestedThisSocket = false;
   const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
-  const version = await resolveWaVersion();
-  console.log(
-    'Using WhatsApp Web version ' +
-    (version ? version.join('.') : '(bundled default — live version fetch failed)')
-  );
+  const { version, source } = await resolveWaVersion();
+  console.log(`Using WhatsApp Web version ${version.join('.')} (${source})`);
 
   sock = makeWASocket({
     version,
@@ -162,6 +170,9 @@ async function connect() {
       const errMsg = lastDisconnect && lastDisconnect.error
         ? lastDisconnect.error.message
         : 'unknown reason';
+      const errData = lastDisconnect && lastDisconnect.error && lastDisconnect.error.data
+        ? ' ' + JSON.stringify(lastDisconnect.error.data)
+        : '';
       consecutiveCloses += 1;
       // 405 means WhatsApp rejected the web client version as stale. The
       // next run re-fetches the newest live version, so this should clear
@@ -219,7 +230,7 @@ async function connect() {
         );
         process.exit(1);
       }
-      console.log(`Connection closed (${statusCode || 'no code'}: ${errMsg}), reconnecting… [${consecutiveCloses}/${MAX_CONSECUTIVE_CLOSES}]`);
+      console.log(`Connection closed (${statusCode || 'no code'}: ${errMsg}${errData}), reconnecting… [${consecutiveCloses}/${MAX_CONSECUTIVE_CLOSES}]`);
       setTimeout(connect, 5000);
     }
   });
