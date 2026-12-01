@@ -41,6 +41,8 @@ const store = new Store(config.dbPath);
 let sock = null;
 let pairingRounds = 0;
 const MAX_PAIRING_ROUNDS = 3;
+let pairingRequestedThisSocket = false;
+let pairingCodeIssued = false;
 let consecutiveCloses = 0;
 const MAX_CONSECUTIVE_CLOSES = 6;
 
@@ -65,6 +67,7 @@ async function requestPairingCode() {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const code = await sock.requestPairingCode(config.phoneNumber);
+      pairingCodeIssued = true;
       console.log('\n==================================================');
       console.log('  Pairing code for +' + config.phoneNumber + ': ' + code);
       console.log('  On the bot phone: WhatsApp > Settings > Linked Devices');
@@ -112,6 +115,7 @@ function isAllowedGroup(groupJid) {
 
 async function connect() {
   console.log('Connecting to WhatsApp…');
+  pairingRequestedThisSocket = false;
   const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
   const version = await resolveWaVersion();
   console.log(
@@ -125,6 +129,10 @@ async function connect() {
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
     browser: ['Summary Bot', 'Chrome', '1.0'],
+    // Each QR ref (and the pairing-code window with it) lives this long
+    // before Baileys moves to the next ref — 2 minutes gives him time to
+    // see the code and type it into the phone.
+    qrTimeout: 120000,
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -133,16 +141,19 @@ async function connect() {
   // connection drops while the code is being requested, the close event must
   // still reach us so we can reconnect.
   sock.ev.on('connection.update', (update) => {
-    const { connection, lastDisconnect } = update;
+    const { connection, lastDisconnect, qr } = update;
     if (connection === 'open') {
       consecutiveCloses = 0;
       console.log('Connected to WhatsApp as ' + (sock.user ? sock.user.id : 'bot'));
-      // First run: the pairing code can only be requested once the
-      // connection is open — asking earlier fails with "Connection Closed".
-      if (!state.creds.registered && pairingRounds < MAX_PAIRING_ROUNDS) {
-        pairingRounds += 1;
-        requestPairingCode();
-      }
+    }
+    // First run: ask for the pairing code as soon as the socket is live.
+    // The first QR event proves the handshake is done and the socket can
+    // send — asking earlier fails with "Connection Closed", and waiting
+    // for 'open' never works, because 'open' only fires after pairing.
+    if (qr && !state.creds.registered && !pairingRequestedThisSocket && pairingRounds < MAX_PAIRING_ROUNDS) {
+      pairingRequestedThisSocket = true;
+      pairingRounds += 1;
+      requestPairingCode();
     }
     if (connection === 'close') {
       const statusCode = lastDisconnect && lastDisconnect.error
@@ -175,6 +186,25 @@ async function connect() {
         );
         process.exit(1);
       }
+      if (!state.creds.registered && pairingCodeIssued) {
+        // A pairing code was printed but never entered before the socket
+        // closed — the code window expired. Start a fresh round for a new
+        // code; this was not a network failure, so it does not count
+        // toward the consecutive-closes cap.
+        pairingCodeIssued = false;
+        consecutiveCloses = 0;
+        if (pairingRounds >= MAX_PAIRING_ROUNDS) {
+          console.error(
+            'The pairing code expired before it was entered. Run npm start ' +
+            'again when you are ready to enter the code — a fresh code ' +
+            'will be printed.'
+          );
+          process.exit(1);
+        }
+        console.log('Pairing code expired before it was entered — getting a fresh code…');
+        setTimeout(connect, 5000);
+        return;
+      }
       // If the connection never opens at all, looping forever hides the
       // cause — stop after a few tries and say what to check.
       if (!state.creds.registered && consecutiveCloses >= MAX_CONSECUTIVE_CLOSES) {
@@ -206,8 +236,10 @@ async function connect() {
   });
 
   // First run: link the second number with a pairing code (no QR needed).
-  // The code itself is requested once the connection opens (see above) —
-  // asking before that fails with "Connection Closed".
+  // The code itself is requested when the first QR event fires (see above):
+  // that proves the socket is live. Asking before that fails with
+  // "Connection Closed", and waiting for 'open' never works, because
+  // 'open' only fires after pairing.
   if (!state.creds.registered && !config.phoneNumber) {
     console.error('First run: set PHONE_NUMBER in .env to the bot number (country code, no + or spaces).');
     process.exit(1);
