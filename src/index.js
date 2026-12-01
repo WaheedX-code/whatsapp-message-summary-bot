@@ -141,6 +141,14 @@ async function connect() {
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
+    // Ask WhatsApp for history on every connect. Baileys' default is to
+    // SKIP history sync entirely (syncFullHistory: false makes its
+    // shouldSyncHistoryMessage check return false), so without this the
+    // history shared when the bot is added — and the history sent on
+    // reconnect — is dropped before it ever reaches our handler, and the
+    // bot only ever sees live messages. With this on, synced messages
+    // arrive as 'append' batches, which the handler below stores.
+    syncFullHistory: true,
     // printQRInTerminal is deprecated in Baileys 6.7 and prints nothing —
     // the QR is rendered from the connection.update event instead (below).
     browser: ['Summary Bot', 'Chrome', '1.0'],
@@ -256,14 +264,20 @@ async function connect() {
     // as a history batch ('append') — store those too, or the bot only
     // ever sees messages sent after it joined.
     if (type !== 'notify' && type !== 'append') return;
+    let stored = 0;
     for (const msg of messages) {
       try {
         // Only live messages can trigger commands: an old !summary sitting
         // in shared history must not fire a fresh summary.
-        await handleIncoming(msg, { allowCommands: type === 'notify' });
+        if (await handleIncoming(msg, { allowCommands: type === 'notify' })) stored += 1;
       } catch (err) {
         console.error('Failed to handle a message:', err.message);
       }
+    }
+    // Log history batches so a silent drop is visible in `pm2 logs`
+    // instead of only showing up as an empty summary.
+    if (type === 'append' && messages.length > 0) {
+      console.log(`History batch received: ${messages.length} messages, ${stored} new stored.`);
     }
   });
 
@@ -279,13 +293,13 @@ async function connect() {
 }
 
 async function handleIncoming(msg, { allowCommands = true } = {}) {
-  if (!msg.message || msg.key.fromMe) return; // skip the bot's own messages
+  if (!msg.message || msg.key.fromMe) return false; // skip the bot's own messages
   const groupJid = msg.key.remoteJid;
-  if (!groupJid || !groupJid.endsWith('@g.us')) return; // groups only
-  if (!isAllowedGroup(groupJid)) return;
+  if (!groupJid || !groupJid.endsWith('@g.us')) return false; // groups only
+  if (!isAllowedGroup(groupJid)) return false;
 
   const text = extractText(msg);
-  if (!text) return; // no readable text (sticker, voice note without caption, …)
+  if (!text) return false; // no readable text (sticker, voice note without caption, …)
 
   const senderJid = msg.key.participant || msg.key.remoteJid;
   const senderName = msg.pushName || senderJid.split('@')[0];
@@ -293,7 +307,9 @@ async function handleIncoming(msg, { allowCommands = true } = {}) {
     ? Number(msg.messageTimestamp) * 1000
     : Date.now();
 
-  store.addMessage({
+  // Returns whether the message was newly stored (false when ignored or
+  // already stored) so the caller can log history batches.
+  const stored = store.addMessage({
     id: msg.key.id,
     groupJid,
     senderJid,
@@ -317,6 +333,8 @@ async function handleIncoming(msg, { allowCommands = true } = {}) {
       msg,
     });
   }
+
+  return stored;
 }
 
 // Optional daily digest: one summary per group with new messages, at DIGEST_TIME.

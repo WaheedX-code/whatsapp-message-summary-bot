@@ -83,12 +83,14 @@ a day in the group before expecting a big catch-up.
 **What about WhatsApp's "send message history" when adding someone?** It only
 shares the last 25–100 recent messages (from the last 14 days), only if the
 person adding the bot chooses to share them, and everyone in the group is
-notified. The bot stores those shared messages, so `!summary` can cover
-them — but it is still only the recent slice WhatsApp shares, never
-thousands of older messages. For old messages, use the chat export below
-instead. (Note: the history is only sent at the moment the bot is added,
-so the bot must be running then. If it was added before this fix, remove it
-and re-add it with history sharing on.)
+notified. The bot asks WhatsApp for history on every connect
+(`syncFullHistory`), so it stores those shared messages and the history sent
+on reconnect — `!summary` can cover them, and no re-add is needed to pick
+them up; restarting the bot pulls them in. But it is still only the recent
+slice WhatsApp shares, never thousands of older messages. For old messages,
+use the chat export below instead. (Note: the history is only sent at the
+moment the bot is added, so the bot must be running then. If it was added
+before this fix, remove it and re-add it with history sharing on.)
 
 ## Summarizing old messages (chat export)
 
