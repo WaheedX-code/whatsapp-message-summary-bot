@@ -11,7 +11,7 @@ const HELP_TEXT =
   `*!summary <n>* — summarize the last n messages, e.g. \`!summary 200\`\n` +
   `*!digest* — same as !summary, for the daily digest\n` +
   `*!help* — show this message\n\n` +
-  `The bot reads messages sent after it joined the group, plus any recent history shared with it when it was added. Summaries list main topics, decisions, action items, unanswered questions, mentions of you, and key contributors.`;
+  `The bot reads messages sent after it joined the group, plus any recent history shared with it when it was added. Summaries are comprehensive: TL;DR, what happened in order, each main topic in detail (who said what, disagreements, outcome), decisions, action items, numbers/money/dates/links, unanswered questions, mentions of you, and anything still unclear.`;
 
 function parseCommand(text) {
   const t = (text || '').trim();
