@@ -131,9 +131,45 @@ Anyone in the group can type these commands:
 | `!digest` | Brief daily-digest summary |
 | `!help` | Show the commands |
 
-Brief length follows substance, not just message count: roughly 120-200 words
-under 50 messages, 180-280 for 50-200, 280-450 for 200-1,000, max 600 above
-that. Summarising should never mean reading another long message.
+Brief length follows substance density, not just message count: roughly
+120-200 words under 50 messages, 180-280 for 50-200, 280-450 for 200-1,000,
+max 600 above that — less when the chat was mostly banter, a little more
+(capped) when it was dense with decisions, money and questions.
+Summarising should never mean reading another long message.
+
+### Summary quality (the point of the bot)
+
+The goal is a summary people trust instead of scrolling the original:
+reply/quote context and media type are captured at ingest, voice notes are
+transcribed into the message store, chunk notes are organised by thread
+(who wanted what, positions, reasons, value changes with superseded
+figures labelled), and the final summary is ranked by importance — TL;DR
+first answers what needs the person who asked. Nigerian Pidgin is
+understood on its own terms; banter is labelled banter. Before delivery,
+a self-check pass verifies the draft against the notes (missing
+decisions/actions/figures, invented facts, stale prices, vague filler,
+unanswered who-asked-whom) and revises once if needed. It always runs for
+full summaries; for briefs only when the notes contain
+decisions/actions/numbers/questions, so banter-only briefs stay fast.
+Set `SUMMARY_SELF_CHECK=0` to disable (one less AI call per summary).
+
+Voice-note transcription uses the same Groq key (`whisper-large-v3-turbo`
+by default): audio is sent to the transcription provider and the
+transcript is stored locally like a typed message. Live voice notes only
+by default; `TRANSCRIBE_HISTORY=1` also transcribes shared-history audio,
+`TRANSCRIBE_ENABLED=0` turns it off, `TRANSCRIBE_MAX_MB` /
+`TRANSCRIBE_MAX_SECONDS` cap size/duration, `TRANSCRIBE_MODEL` /
+`TRANSCRIBE_LANGUAGE` override the model/language.
+
+Judge real summary quality with the ground-truth harness: generate a
+summary where the Groq key lives, then score it —
+
+```bash
+node scripts/summarize-export.js test-fixtures/adversarial-four-export.txt Mubeen --brief
+node test-fixtures/eval-summary.js adversarial test-fixtures/adversarial-four-export-summary.txt
+node scripts/summarize-export.js test-fixtures/sample-four-export.txt Mubeen
+node test-fixtures/eval-summary.js sample test-fixtures/sample-four-export-summary.txt
+```
 
 ### Voice setup (`!voice`, free Nigerian voice by default)
 

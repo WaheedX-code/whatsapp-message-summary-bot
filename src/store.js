@@ -56,10 +56,24 @@ class Store {
         ON open_loops(group_jid, status, created_at);
     `);
 
+    // Migration-safe columns for reply/quote context + media type.
+    // Older databases (pre-quality-pass) gain them in place; existing
+    // rows keep defaults and summaries simply have less context for them.
+    const cols = this.db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+    for (const [col, ddl] of [
+      ['quoted_sender_name', "ALTER TABLE messages ADD COLUMN quoted_sender_name TEXT DEFAULT ''"],
+      ['quoted_text', "ALTER TABLE messages ADD COLUMN quoted_text TEXT DEFAULT ''"],
+      ['media_type', "ALTER TABLE messages ADD COLUMN media_type TEXT DEFAULT 'text'"],
+    ]) {
+      if (!cols.includes(col)) this.db.exec(ddl);
+    }
+
     this.insertMsg = this.db.prepare(`
       INSERT OR IGNORE INTO messages
-        (id, group_jid, sender_jid, sender_name, timestamp, text, mentioned_jids)
-      VALUES (@id, @groupJid, @senderJid, @senderName, @timestamp, @text, @mentionedJids)
+        (id, group_jid, sender_jid, sender_name, timestamp, text, mentioned_jids,
+         quoted_sender_name, quoted_text, media_type)
+      VALUES (@id, @groupJid, @senderJid, @senderName, @timestamp, @text, @mentionedJids,
+         @quotedSenderName, @quotedText, @mediaType)
     `);
     this.getState = this.db.prepare(
       'SELECT last_summary_ts FROM group_state WHERE group_jid = ?'
@@ -74,7 +88,8 @@ class Store {
   }
 
   // Save one incoming message. Returns false if it was already stored.
-  addMessage({ id, groupJid, senderJid, senderName, timestamp, text, mentionedJids }) {
+  addMessage({ id, groupJid, senderJid, senderName, timestamp, text, mentionedJids,
+               quotedSenderName, quotedText, mediaType }) {
     const info = this.insertMsg.run({
       id,
       groupJid,
@@ -83,8 +98,27 @@ class Store {
       timestamp,
       text,
       mentionedJids: JSON.stringify(mentionedJids || []),
+      quotedSenderName: quotedSenderName || '',
+      quotedText: quotedText || '',
+      mediaType: mediaType || 'text',
     });
     return info.changes > 0;
+  }
+
+  // Display name last seen for a sender in a group (for quoted-reply
+  // attribution when WhatsApp only gives us the quoted participant JID).
+  getSenderName(groupJid, senderJid) {
+    if (!senderJid) return '';
+    const row = this.db.prepare(`
+      SELECT sender_name FROM messages
+      WHERE group_jid = ? AND sender_jid = ? AND sender_name != ''
+      ORDER BY timestamp DESC LIMIT 1
+    `).get(groupJid, senderJid);
+    return row ? row.sender_name : '';
+  }
+
+  hasMessage(id) {
+    return !!this.db.prepare('SELECT 1 FROM messages WHERE id = ?').get(id);
   }
 
   // All messages in a group after a timestamp (oldest first). Capped so one

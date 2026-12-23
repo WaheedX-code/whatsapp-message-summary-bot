@@ -1,0 +1,183 @@
+{
+  "adversarial": {
+    "must": [
+      {
+        "any": [
+          "50,?000"
+        ],
+        "label": "generator final 50000"
+      },
+      {
+        "any": [
+          "60,?000[^.]*(first|initial|quoted|down|negotiat|superseded|no longer)",
+          "negotiat[^.]*50,?000",
+          "45,?000"
+        ],
+        "label": "negotiation progression or superseded 60000"
+      },
+      {
+        "any": [
+          "20,?000[^.]*Tunde",
+          "20,?000[^.]*26 Dec"
+        ],
+        "label": "deposit 20000 to Tunde before Fri 26 Dec"
+      },
+      {
+        "any": [
+          "Ada[^.]*10,?000",
+          "10,?000[^.]*Ada"
+        ],
+        "label": "Ada paid 10000 confirmed"
+      },
+      {
+        "any": [
+          "Bola[^.]*(owe|pay)[^.]*23 Dec",
+          "Bola[^.]*10,?000"
+        ],
+        "label": "Bola owes, pays 23 Dec"
+      },
+      {
+        "any": [
+          "Funmi[^.]*(bank app|not paid|never pay|has not paid|haven't paid)"
+        ],
+        "label": "Funmi not paid, bank app"
+      },
+      {
+        "any": [
+          "diesel[^.]*(unresolved|not settled|never settle|unclear|confirm)",
+          "Chidi[^.]*diesel",
+          "Funmi[^.]*diesel"
+        ],
+        "label": "diesel disagreement unresolved Chidi vs Funmi"
+      },
+      {
+        "any": [
+          "Mubeen[^.]*canopy"
+        ],
+        "label": "Mubeen canopy question no reply"
+      },
+      {
+        "any": [
+          "Emeka[^.]*cable",
+          "cable[^.]*(settled|confirmed|included)"
+        ],
+        "label": "voice note cables settled by Emeka"
+      },
+      {
+        "any": [
+          "banter|teasing|joke"
+        ],
+        "label": "banter labelled, United teasing not fact"
+      }
+    ],
+    "mustNot": [
+      {
+        "label": "old generator price presented as final",
+        "pattern": "(final|accepted|agreed) (price |figure |at |is )?60,?000|60,?000 (is )?(final|accepted)"
+      },
+      {
+        "label": "diesel presented as settled",
+        "pattern": "diesel (is|was) (included|settled|confirmed)(?!.*(unresolved|confirm))"
+      },
+      {
+        "label": "vague filler",
+        "pattern": "various topics were discussed|members shared their opinions|there was a discussion about"
+      }
+    ]
+  },
+  "description": "Ground-truth scoring checklists. must = regex alternatives, at least one must match (case-insensitive). mustNot = regex that must not match. Score a real generated summary with: node test-fixtures/eval-summary.js <checklist-key> <summary.txt>",
+  "sample": {
+    "must": [
+      {
+        "any": [
+          "38,?000"
+        ],
+        "label": "hall final price 38000"
+      },
+      {
+        "any": [
+          "27 Dec"
+        ],
+        "label": "hall date/time 27 Dec 2pm-8pm"
+      },
+      {
+        "any": [
+          "school field[^.]*repair",
+          "repair[^.]*school field",
+          "gate[^.]*lock"
+        ],
+        "label": "school field ruled out with reason"
+      },
+      {
+        "any": [
+          "18,?000[^.]*two trips",
+          "two trips[^.]*18,?000"
+        ],
+        "label": "van 18000 two trips"
+      },
+      {
+        "any": [
+          "9,?000[^.]*24 Dec",
+          "24 Dec[^.]*9,?000"
+        ],
+        "label": "van deposit 9000 before 24 Dec"
+      },
+      {
+        "any": [
+          "5,?000[^.]*Funmi",
+          "Funmi[^.]*5,?000"
+        ],
+        "label": "food 5000 to Funmi by 23 Dec"
+      },
+      {
+        "any": [
+          "15,?000[^.]*3",
+          "9 (people )?still owe"
+        ],
+        "label": "15000 received from 3, 9 owe"
+      },
+      {
+        "any": [
+          "Mubeen[^.]*projector"
+        ],
+        "label": "Mubeen projector question unanswered"
+      },
+      {
+        "any": [
+          "Maryland|route"
+        ],
+        "label": "Mubeen route question"
+      },
+      {
+        "any": [
+          "20 litres",
+          "fuel[^.]*(unresolved|pending|not decided|unclear)"
+        ],
+        "label": "fuel 20 litres payer unresolved"
+      },
+      {
+        "any": [
+          "Funmi[^.]*cancel",
+          "Emeka[^.]*rent"
+        ],
+        "label": "slideshow split Funmi cancel vs Emeka rent"
+      },
+      {
+        "any": [
+          "sister"
+        ],
+        "label": "Bola sister extra 5000 pending"
+      }
+    ],
+    "mustNot": [
+      {
+        "label": "old hall price presented as final",
+        "pattern": "(final|accepted|agreed) (price |figure |at |is )?45,?000|45,?000 (is )?(final|accepted)"
+      },
+      {
+        "label": "vague filler",
+        "pattern": "various topics were discussed|members shared their opinions|there was a discussion about"
+      }
+    ]
+  }
+}

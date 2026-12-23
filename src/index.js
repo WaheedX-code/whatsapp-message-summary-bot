@@ -12,9 +12,12 @@ const {
   fetchLatestWaWebVersion,
   fetchLatestBaileysVersion,
   DisconnectReason,
+  downloadMediaMessage,
 } = require('@whiskeysockets/baileys');
 
 const Store = require('./store');
+const features = require('./features');
+const { createTranscriptionQueue, transcribeEnabled } = require('./transcribe');
 const { handleCommand, runSummary } = require('./commands');
 
 const config = {
@@ -43,6 +46,19 @@ if (!config.llm.apiKey) {
 
 const store = new Store(config.dbPath);
 let sock = null;
+
+// Voice-note transcription queue (sequential, see src/transcribe.js).
+// The download closure reads the current global sock so reconnects are
+// picked up. Transcripts are stored like typed messages so summaries
+// include what was said in voice notes, not only what was typed.
+const transcriptionQueue = createTranscriptionQueue({
+  config: config.llm,
+  store,
+  download: (msg) => downloadMediaMessage(msg, 'buffer', {}, {
+    logger: pino({ level: 'silent' }),
+    reuploadRequest: (m) => sock.updateMediaMessage(m),
+  }),
+});
 let pairingRounds = 0;
 const MAX_PAIRING_ROUNDS = 3;
 let pairingRequestedThisSocket = false;
@@ -106,24 +122,30 @@ async function requestPairingCode() {
 
 // Pull the readable text out of a message (plain text, or a media caption).
 function extractText(msg) {
-  const m = msg.message;
-  if (!m) return null;
-  const inner = m.ephemeralMessage ? m.ephemeralMessage.message : m;
+  const inner = features.getInnerMessage(msg.message);
   if (!inner) return null;
   if (inner.conversation) return inner.conversation;
   if (inner.extendedTextMessage && inner.extendedTextMessage.text) {
     return inner.extendedTextMessage.text;
   }
-  const media = inner.imageMessage || inner.videoMessage || inner.documentMessage;
+  const media = inner.imageMessage || inner.videoMessage || inner.documentMessage || inner.audioMessage;
   return media && media.caption ? media.caption : null;
 }
 
 function extractMentions(msg) {
-  const m = msg.message;
-  if (!m) return [];
-  const inner = m.ephemeralMessage ? m.ephemeralMessage.message : m;
-  const ctx = inner && inner.extendedTextMessage && inner.extendedTextMessage.contextInfo;
-  return (ctx && ctx.mentionedJid) || [];
+  return features.extractReplyContext(msg.message).mentionedJids;
+}
+
+// Reply/quote context resolved to a display name where possible, so a
+// stored reply still says who it was answering when summarised later.
+function replyContextFor(msg, groupJid) {
+  const rc = features.extractReplyContext(msg.message);
+  return {
+    quotedSenderName: rc.quotedSenderJid ? store.getSenderName(groupJid, rc.quotedSenderJid) : '',
+    quotedText: rc.quotedText,
+    mediaType: rc.mediaType,
+    mentionedJids: rc.mentionedJids,
+  };
 }
 
 function isAllowedGroup(groupJid) {
@@ -298,14 +320,38 @@ async function handleIncoming(msg, { allowCommands = true } = {}) {
   if (!groupJid || !groupJid.endsWith('@g.us')) return false; // groups only
   if (!isAllowedGroup(groupJid)) return false;
 
-  const text = extractText(msg);
-  if (!text) return false; // no readable text (sticker, voice note without caption, …)
-
   const senderJid = msg.key.participant || msg.key.remoteJid;
   const senderName = msg.pushName || senderJid.split('@')[0];
   const timestamp = msg.messageTimestamp
     ? Number(msg.messageTimestamp) * 1000
     : Date.now();
+  const inner = features.getInnerMessage(msg.message);
+
+  // Reactions carry no summary content.
+  if (inner && inner.reactionMessage) return false;
+
+  // Voice notes / audio: transcribe (queued, non-blocking) and store
+  // the transcript as a normal message. Live messages only by default —
+  // transcribing a whole shared-history batch would burn the free-tier
+  // rate limit; TRANSCRIBE_HISTORY=1 opts in. Already-stored ids are
+  // never re-transcribed.
+  if (features.isTranscribableAudio(inner)) {
+    const caption = extractText(msg);
+    const historyOptIn = /^(1|true|yes|on)$/i.test((process.env.TRANSCRIBE_HISTORY || '').trim());
+    if (transcribeEnabled() && (allowCommands || historyOptIn)) {
+      if (store.hasMessage(msg.key.id)) return false;
+      transcriptionQueue.enqueue({
+        msg, groupJid, senderJid, senderName, timestamp,
+        ...replyContextFor(msg, groupJid),
+      });
+      return false; // stored asynchronously when transcription lands
+    }
+    if (!caption) return false; // transcription off and no caption to store
+    // Transcription off but a caption exists: fall through and store it.
+  }
+
+  const text = extractText(msg);
+  if (!text) return false; // no readable text (sticker, image without caption, …)
 
   // Returns whether the message was newly stored (false when ignored or
   // already stored) so the caller can log history batches.
@@ -316,7 +362,7 @@ async function handleIncoming(msg, { allowCommands = true } = {}) {
     senderName,
     timestamp,
     text,
-    mentionedJids: extractMentions(msg),
+    ...replyContextFor(msg, groupJid),
   });
 
   // Commands are answered in the group they were sent in (live only —

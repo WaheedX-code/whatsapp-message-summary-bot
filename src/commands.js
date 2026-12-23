@@ -24,7 +24,9 @@ const HELP_TEXT =
   `*!forme* — your personal catch-up since you last spoke\n` +
   `*!voice 100* — brief summary as a Nigerian voice note (!voice female for the Ezinne voice)\n` +
   `*!vibe* — quote of the day, funniest exchange, member spotlight\n` +
-  `*!digest* — brief daily digest summary\n\n` +
+  `*!digest* — brief daily digest summary
+
+` +
   `*Group memory*\n` +
   `*!recall <word>* — who said what about a topic, exact quotes\n` +
   `*!who <word>* — same search, grouped by person\n` +
@@ -34,7 +36,7 @@ const HELP_TEXT =
   `*Fun*\n` +
   `*!poll Question | Option 1 | Option 2* — start a poll\n` +
   `*!help* — this message\n\n` +
-  `The bot only sees messages after it joined, plus history shared when it was added. ` +
+  `The bot only sees messages after it joined, plus history shared when it was added. Voice notes are transcribed so summaries include them. ` +
   `Brief summaries still say who said what and who mentioned whom — full detail is one command away.`;
 
 function parseCommand(text) {
@@ -496,4 +498,6 @@ async function handleCommand(ctx) {
   }
 }
 
-module.exports = { parseCommand, parseSummaryArg, handleCommand, runSummary, HELP_TEXT };
+module.exports = {
+  parseCommand, parseSummaryArg, handleCommand, runSummary, HELP_TEXT,
+};

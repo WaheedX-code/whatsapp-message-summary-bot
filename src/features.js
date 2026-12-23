@@ -253,6 +253,107 @@ function cleanSpeechText(text, cap = 1800) {
   return t;
 }
 
+// ---- Voice-note transcription helpers ----
+// Unwrap ephemeral / view-once wrappers to the real inner message.
+function getInnerMessage(message) {
+  let inner = message || null;
+  for (let depth = 0; inner && depth < 5; depth++) {
+    const wrapped = inner.ephemeralMessage || inner.viewOnceMessage ||
+      inner.viewOnceMessageV2 || inner.viewOnceMessageV2Extension ||
+      inner.documentWithCaptionMessage;
+    if (!wrapped || !wrapped.message) break;
+    inner = wrapped.message;
+  }
+  return inner;
+}
+function getAudioMessage(inner) {
+  const m = getInnerMessage(inner);
+  return (m && m.audioMessage) || null;
+}
+// True for voice notes (ptt) and regular audio messages alike.
+function isTranscribableAudio(inner) { return !!getAudioMessage(inner); }
+
+// Baileys fileLength can be a number, numeric string, or a protobuf
+// Long ({low, high} or with toNumber()). Normalise or return null.
+function toFiniteNumber(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'object') {
+    if (typeof v.toNumber === 'function') v = v.toNumber();
+    else if (typeof v.low === 'number') v = v.low + (v.high || 0) * 4294967296;
+    else return null;
+  }
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Decide whether an audio message is within transcription limits.
+// Unknown size/duration does not block (checked again after download).
+function transcribeGuardDecision(audio, { maxMb = 25, maxSeconds = 600 } = {}) {
+  const a = audio || {};
+  const bytes = toFiniteNumber(a.fileLength);
+  const seconds = toFiniteNumber(a.seconds);
+  if (bytes !== null && bytes > maxMb * 1024 * 1024) {
+    return { ok: false, reason: `audio is ${(bytes / 1048576).toFixed(1)}MB, over the ${maxMb}MB transcription limit` };
+  }
+  if (seconds !== null && seconds > maxSeconds) {
+    return { ok: false, reason: `audio is ${Math.round(seconds)}s, over the ${maxSeconds}s transcription limit` };
+  }
+  return { ok: true, bytes, seconds };
+}
+
+function formatTranscriptText(transcript, caption) {
+  const t = String(transcript || '').trim();
+  const c = String(caption || '').trim();
+  if (!t) return c ? `[voice note] ${c}` : '';
+  return `[voice note] ${t}${c ? `\nCaption: ${c}` : ''}`;
+}
+
+
+// ---- Reply / quote / media context (summary accuracy) ----
+// A reply stripped of what it replies to is how summaries turn into
+// "he agreed" with no idea to what. Capture contextInfo at ingest so
+// the formatted line fed to the LLM keeps who asked whom, about what.
+function getContextInfo(inner) {
+  const m = getInnerMessage(inner);
+  if (!m) return null;
+  for (const v of Object.values(m)) {
+    if (v && typeof v === 'object' && v.contextInfo) return v.contextInfo;
+  }
+  return null;
+}
+function mediaTypeOf(inner) {
+  const m = getInnerMessage(inner);
+  if (!m) return 'text';
+  if (m.audioMessage) return m.audioMessage.ptt ? 'voice note' : 'audio';
+  if (m.imageMessage) return 'image';
+  if (m.videoMessage) return 'video';
+  if (m.documentMessage) return 'document';
+  if (m.stickerMessage) return 'sticker';
+  return 'text';
+}
+function quotedTextOf(quotedMessage) {
+  const q = getInnerMessage(quotedMessage);
+  if (!q) return '';
+  if (q.conversation) return q.conversation;
+  if (q.extendedTextMessage && q.extendedTextMessage.text) return q.extendedTextMessage.text;
+  const media = q.imageMessage || q.videoMessage || q.documentMessage || q.audioMessage;
+  if (media) {
+    const kind = q.audioMessage ? '[voice note]' : q.imageMessage ? '[image]' : q.videoMessage ? '[video]' : '[document]';
+    return media.caption ? `${kind} ${media.caption}` : kind;
+  }
+  if (q.stickerMessage) return '[sticker]';
+  return '';
+}
+function extractReplyContext(inner) {
+  const ctx = getContextInfo(inner);
+  return {
+    quotedSenderJid: (ctx && ctx.participant) || '',
+    quotedText: ctx ? quotedTextOf(ctx.quotedMessage).trim().slice(0, 500) : '',
+    mentionedJids: (ctx && ctx.mentionedJid) || [],
+    mediaType: mediaTypeOf(inner),
+  };
+}
+
 function formatQuote(m) {
   const text = (m.text || '').length > 300 ? m.text.slice(0, 300) + '…' : m.text;
   return `• [${formatDate(m.timestamp)}] ${senderName(m)}: "${text}"`;
@@ -263,4 +364,7 @@ module.exports = {
   escapeLike, parsePoll, extractMoney, extractDeadlines, selectFormeMessages, formatQuote,
   EDGE_VOICES, parseVoiceArg, selectTtsProvider, isMp3Buffer, cleanSpeechText,
   isOggBuffer, buildFfmpegArgs, chooseAudioDelivery, parseFfmpegDuration,
+  getInnerMessage, getAudioMessage, isTranscribableAudio, toFiniteNumber,
+  transcribeGuardDecision, formatTranscriptText,
+  getContextInfo, mediaTypeOf, quotedTextOf, extractReplyContext,
 };

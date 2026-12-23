@@ -7,6 +7,8 @@ const path = require('path');
 const features = require('../src/features');
 const summarize = require('../src/summarize');
 const { parseSummaryArg, parseCommand } = require('../src/commands');
+const { scoreSummary } = require('./eval-summary');
+const { createTranscriptionQueue, transcribeAudio, transcribeEnabled } = require('../src/transcribe');
 const Store = require('../src/store');
 
 let passed = 0;
@@ -240,7 +242,245 @@ check('buildLlmBody non-gpt-oss model has no reasoning_effort', () => {
 });
 check('token budgets sized for reasoning + answer', () => {
   assert.deepStrictEqual(summarize._tokenBudgets,
-    { chunk: 4000, brief: 4000, full: 6000, forme: 3000, vibe: 2500 });
+    { chunk: 4000, brief: 4000, full: 6000, forme: 3000, vibe: 2500, verifyBrief: 4000, verifyFull: 6000 });
 });
 
-console.log(`\nFEATURE TESTS: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
+// ---- Voice-note transcription helpers (summary completeness) ----
+check('isTranscribableAudio voice note / audio / wrapped / non-audio', () => {
+  assert.ok(features.isTranscribableAudio({ audioMessage: { ptt: true, seconds: 12 } }));
+  assert.ok(features.isTranscribableAudio({ audioMessage: { ptt: false } }));
+  assert.ok(features.isTranscribableAudio({ ephemeralMessage: { message: { audioMessage: { ptt: true } } } }));
+  assert.ok(!features.isTranscribableAudio({ conversation: 'hi' }));
+  assert.ok(!features.isTranscribableAudio({ imageMessage: {} }));
+  assert.ok(!features.isTranscribableAudio(null));
+  assert.strictEqual(features.getAudioMessage({ audioMessage: { seconds: 3 } }).seconds, 3);
+});
+check('transcribeGuardDecision size/duration/Long/unknown', () => {
+  assert.ok(features.transcribeGuardDecision({ fileLength: 1000000, seconds: 60 }).ok);
+  assert.ok(!features.transcribeGuardDecision({ fileLength: 26 * 1024 * 1024 }).ok);
+  assert.ok(!features.transcribeGuardDecision({ seconds: 601 }).ok);
+  assert.ok(features.transcribeGuardDecision({}).ok); // unknown does not block
+  assert.ok(!features.transcribeGuardDecision({ fileLength: { low: 0, high: 1 } }).ok); // Long ~4GB
+  assert.ok(features.transcribeGuardDecision({ fileLength: '500000', seconds: '30' }).ok);
+  assert.ok(!features.transcribeGuardDecision({ seconds: 120 }, { maxSeconds: 60 }).ok);
+});
+check('formatTranscriptText prefix + caption', () => {
+  assert.strictEqual(features.formatTranscriptText('How far everyone', ''), '[voice note] How far everyone');
+  assert.strictEqual(features.formatTranscriptText('Gist here', 'listen o'), '[voice note] Gist here\nCaption: listen o');
+  assert.strictEqual(features.formatTranscriptText('', ''), '');
+  assert.strictEqual(features.formatTranscriptText('  spaced  ', null), '[voice note] spaced');
+});
+check('transcribeEnabled env parsing', () => {
+  assert.ok(transcribeEnabled({}));
+  assert.ok(transcribeEnabled({ TRANSCRIBE_ENABLED: '1' }));
+  assert.ok(!transcribeEnabled({ TRANSCRIBE_ENABLED: '0' }));
+  assert.ok(!transcribeEnabled({ TRANSCRIBE_ENABLED: 'off' }));
+});
+
+
+// ---- Summary quality: reply context, density, self-check, eval ----
+check('formatMessageLine keeps reply context and media marker', () => {
+  const line = summarize._formatMessageLine({
+    ...msg('Bola', 'yes agreed abeg'), quoted_sender_name: 'Ada',
+    quoted_text: 'Hall at 38000 final?', media_type: 'text',
+  });
+  assert.ok(line.includes('Bola (replying to Ada: "Hall at 38000 final?"): yes agreed abeg'), line);
+  const img = summarize._formatMessageLine({ ...msg('Funmi', 'receipt here'), media_type: 'image' });
+  assert.ok(img.includes('Funmi: [image] receipt here'), img);
+  const vn = summarize._formatMessageLine({ ...msg('Emeka', '[voice note] cables confirmed'), media_type: 'voice note' });
+  assert.ok(!vn.includes('[voice note] [voice note]'), vn);
+});
+check('extractReplyContext quoted participant/text/mentions/media', () => {
+  const inner = { extendedTextMessage: { text: 'yes', contextInfo: {
+    participant: 'ada@s.whatsapp.net', mentionedJid: ['me@s.whatsapp.net'],
+    quotedMessage: { conversation: 'Hall at 38000 final?' },
+  } } };
+  const rc = features.extractReplyContext(inner);
+  assert.strictEqual(rc.quotedSenderJid, 'ada@s.whatsapp.net');
+  assert.strictEqual(rc.quotedText, 'Hall at 38000 final?');
+  assert.deepStrictEqual(rc.mentionedJids, ['me@s.whatsapp.net']);
+  assert.strictEqual(rc.mediaType, 'text');
+  assert.strictEqual(features.extractReplyContext({ imageMessage: { caption: 'x' } }).mediaType, 'image');
+  assert.strictEqual(features.quotedTextOf({ audioMessage: { ptt: true } }), '[voice note]');
+  assert.strictEqual(features.extractReplyContext({ conversation: 'hi' }).quotedText, '');
+});
+check('chunk overlap context labelled, not recounted', () => {
+  const prev = [msg('Ada', 'one'), msg('Bola', 'two'), msg('Chidi', 'three'), msg('Funmi', 'four')];
+  const lines = summarize._buildChunkLines([msg('Ada', 'five')], prev);
+  assert.ok(lines[0].includes('CONTEXT ONLY') && lines[0].includes('do not report'), lines[0]);
+  assert.ok(lines.some((l) => l.includes('NEW MESSAGES')));
+  assert.ok(!lines.join('\n').includes(': one')); // only last 3 overlap
+  assert.ok(lines.join('\n').includes(': four'));
+  assert.strictEqual(summarize._buildChunkLines([msg('Ada', 'x')], null).length, 1);
+});
+check('densityScore banter low, decisions/money dense high; brief range follows', () => {
+  const banter = Array.from({ length: 20 }, (_, i) => msg('P' + (i % 3), 'lol 😂 abeg'));
+  const dense = Array.from({ length: 20 }, (_, i) =>
+    msg('P' + (i % 5), 'Ada pay ₦38,000 deposit before Friday, agreed? deadline tomorrow please confirm'));
+  assert.ok(summarize.densityScore(banter) < 0.25, String(summarize.densityScore(banter)));
+  assert.ok(summarize.densityScore(dense) > 1.1, String(summarize.densityScore(dense)));
+  assert.deepStrictEqual(summarize.briefWordRange(100), [180, 280]); // default unchanged
+  assert.deepStrictEqual(summarize.briefWordRange(100, 0.1), [130, 200]); // banter shrinks
+  assert.deepStrictEqual(summarize.briefWordRange(100, 1.5), [210, 320]); // dense expands, capped
+  assert.ok(summarize._briefLengthGuidance(100, 0.1).includes('do not pad'));
+});
+check('chunk prompt is thread-structured with intent/stance/value progression', () => {
+  const p = summarize._chunkPrompt(['[22 Dec 19:03] Tunde: vendor quote 60000']);
+  for (const needle of ['Threads / topics:', 'intent', 'stance', 'superseded',
+    'who pays/paid/', 'no reply in', 'CONTEXT ONLY'.slice(0, 0) || 'Threads']) {
+    assert.ok(p.includes(needle), needle);
+  }
+  assert.ok(p.includes('60000'));
+});
+check('brief/full prompts rank importance, TL;DR leads with what needs requester', () => {
+  const b = summarize._briefPrompt({ chunkSummaries: ['n'], mentions: [], label: 'x', count: 100, truncated: false, requesterName: 'Mubeen' });
+  assert.ok(b.includes('what needs Mubeen?') && b.includes('Nothing needs you'), b.slice(0, 400));
+  assert.ok(b.includes('most important first'));
+  const f = summarize._finalPrompt({ chunkSummaries: ['n'], mentions: [], contributors: [], label: 'x', count: 85, truncated: false, requesterName: 'Mubeen' });
+  assert.ok(f.includes('what needs Mubeen?') && f.includes('superseded by which later figure'));
+});
+check('specificity rules cover Pidgin, reply context, stale figures, reasons', () => {
+  const p = summarize._specificityRules;
+  for (const needle of ['Nigerian Pidgin', 'no wahala', 'replying to Other',
+    'superseded figures as no longer', 'reason behind a decision', 'Rank by importance']) {
+    assert.ok(p.includes(needle), needle);
+  }
+});
+check('lintSummary catches vague filler', () => {
+  assert.ok(summarize._lintSummary('Various topics were discussed by the group.').length > 0);
+  assert.ok(summarize._lintSummary('Some people agreed on the hall.').length > 0);
+  assert.strictEqual(summarize._lintSummary('Ada booked the hall at 38000; Bola agreed.').length, 0);
+});
+check('shouldSelfCheck: full always, brief only substantive/lint-fail, env off', () => {
+  const clean = '*TL;DR*\nNothing needs you. Funmi joked about United.';
+  assert.ok(summarize._shouldSelfCheck({ mode: 'full', chunkSummaries: ['banter'], draft: clean, env: {} }));
+  assert.ok(!summarize._shouldSelfCheck({ mode: 'brief', chunkSummaries: ['banter only, jokes'], draft: clean, env: {} }));
+  assert.ok(summarize._shouldSelfCheck({ mode: 'brief', chunkSummaries: ['Ada paid 38000 deposit'], draft: clean, env: {} }));
+  assert.ok(summarize._shouldSelfCheck({ mode: 'brief', chunkSummaries: ['banter'], draft: 'Various topics were discussed.', env: {} }));
+  assert.ok(!summarize._shouldSelfCheck({ mode: 'full', chunkSummaries: ['x'], draft: clean, env: { SUMMARY_SELF_CHECK: '0' } }));
+  assert.ok(!summarize._shouldSelfCheck({ mode: 'full', chunkSummaries: ['x'], draft: '', env: {} }));
+});
+check('verify prompt + parseSelfCheckResult OK/revision/chatter', () => {
+  const vp = summarize._verifyPrompt({ draft: 'DRAFT', chunkSummaries: ['NOTES'], mode: 'brief', requesterName: 'Mubeen' });
+  for (const needle of ['Missing:', 'Invented:', 'Stale figure', 'exactly: OK', 'NOTES', 'DRAFT']) {
+    assert.ok(vp.includes(needle), needle);
+  }
+  assert.deepStrictEqual(summarize._parseSelfCheckResult('OK', 'draft'), { text: 'draft', revised: false });
+  assert.deepStrictEqual(summarize._parseSelfCheckResult('looks fine to me', 'draft'), { text: 'draft', revised: false });
+  const revised = '*TL;DR*\nNothing needs you. Ada booked the hall at 38000 final, Bola agreed, deposit due Friday.';
+  assert.deepStrictEqual(summarize._parseSelfCheckResult(revised, 'draft'), { text: revised, revised: true });
+});
+check('store quoted/media columns round-trip + sender name lookup (temp db)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'summary-bot-test-'));
+  const store = new Store(path.join(dir, 'test.db'));
+  const g = '123@g.us';
+  store.addMessage({ id: '1', groupJid: g, senderJid: 'ada@s.whatsapp.net', senderName: 'Ada', timestamp: 1000, text: 'Hall at 38000 final?', mentionedJids: [] });
+  store.addMessage({ id: '2', groupJid: g, senderJid: 'bola@s.whatsapp.net', senderName: 'Bola', timestamp: 2000, text: 'yes agreed', mentionedJids: [], quotedSenderName: store.getSenderName(g, 'ada@s.whatsapp.net'), quotedText: 'Hall at 38000 final?', mediaType: 'text' });
+  const rows = store.getLastMessages(g, 10);
+  assert.strictEqual(rows[1].quoted_sender_name, 'Ada');
+  assert.strictEqual(rows[1].quoted_text, 'Hall at 38000 final?');
+  assert.strictEqual(rows[0].media_type, 'text'); // default for old-style rows
+  store.db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+check('eval harness scores ground truth, catches stale figure + filler', () => {
+  const checklists = JSON.parse(fs.readFileSync(path.join(__dirname, 'summary-checklist.json'), 'utf8'));
+  const good = '*TL;DR*\nMubeen: canopy question waiting. Generator final 50000 after negotiation from 60000 quoted. ' +
+    'Deposit 20000 to Tunde before 26 Dec. Ada paid 10000. Bola owes 10000, pays 23 Dec. Funmi bank app failed, not paid. ' +
+    'Diesel unresolved: Chidi wants 30 litres, Funmi says included, Tunde to confirm. Emeka voice note: cables settled. Banter: Bola teased Chidi about United.';
+  const r = scoreSummary(good, checklists.adversarial);
+  assert.strictEqual(r.failed.length, 0, r.failed.join('; '));
+  const bad = 'Various topics were discussed. Generator final 60000 agreed. Diesel is included settled.';
+  const r2 = scoreSummary(bad, checklists.adversarial);
+  assert.ok(r2.failed.length >= 5, r2.failed.join('; '));
+  const fixture = fs.readFileSync(path.join(__dirname, 'adversarial-four-export.txt'), 'utf8');
+  assert.ok(fixture.includes('[voice note]') && fixture.includes('no wahala'));
+});
+
+// ---- Async: transcription queue (mocked) ----
+async function checkAsync(name, fn) {
+  try { await fn(); passed++; console.log('PASS -', name); }
+  catch (e) { console.error('FAIL -', name, ':', e.message); process.exitCode = 1; }
+}
+
+(async () => {
+  await checkAsync('transcribeAudio multipart shape + model/language env (mock fetch)', async () => {
+    let seen;
+    const fetchImpl = async (url, opts) => {
+      seen = { url, opts };
+      return { ok: true, json: async () => ({ text: '  How far four gang  ' }) };
+    };
+    const text = await transcribeAudio(Buffer.from('fake-ogg'), {
+      config: { apiKey: 'test-key', baseUrl: 'https://api.groq.com/openai/v1/' },
+      env: { TRANSCRIBE_LANGUAGE: 'en' },
+      fetchImpl,
+    });
+    assert.strictEqual(text, 'How far four gang');
+    assert.strictEqual(seen.url, 'https://api.groq.com/openai/v1/audio/transcriptions');
+    assert.strictEqual(seen.opts.headers.Authorization, 'Bearer test-key');
+    assert.strictEqual(seen.opts.body.get('model'), 'whisper-large-v3-turbo');
+    assert.strictEqual(seen.opts.body.get('response_format'), 'json');
+    assert.strictEqual(seen.opts.body.get('language'), 'en');
+    assert.strictEqual(seen.opts.body.get('file').name, 'audio.ogg');
+  });
+
+  await checkAsync('transcription queue stores transcript, sequential, failures store nothing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'summary-bot-test-'));
+    const store = new Store(path.join(dir, 'test.db'));
+    const g = '123@g.us';
+    const order = [];
+    let active = 0; let maxActive = 0;
+    const queue = createTranscriptionQueue({
+      config: { apiKey: 'k', baseUrl: 'https://example.invalid/v1' },
+      store,
+      env: {},
+      download: async () => Buffer.from('audio-bytes'),
+      fetchImpl: async (url, opts) => {
+        active += 1; maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 10));
+        active -= 1;
+        order.push(opts.body.get('file').size);
+        return { ok: true, json: async () => ({ text: 'projector gist from voice' }) };
+      },
+    });
+    const job = (id) => ({
+      msg: { key: { id }, message: { audioMessage: { ptt: true, seconds: 20, fileLength: 50000 } } },
+      groupJid: g, senderJid: 'ada@s.whatsapp.net', senderName: 'Ada',
+      timestamp: 1766000000000, mentionedJids: [],
+    });
+    const [r1, r2] = await Promise.all([queue.enqueue(job('VN1')), queue.enqueue(job('VN2'))]);
+    assert.ok(r1.stored && r2.stored);
+    assert.strictEqual(maxActive, 1); // strictly sequential
+    const rows = store.getLastMessages(g, 10);
+    assert.strictEqual(rows.length, 2);
+    assert.strictEqual(rows[0].text, '[voice note] projector gist from voice');
+    assert.strictEqual(store.searchMessages(g, features.escapeLike('projector')).length, 2);
+
+    const failQueue = createTranscriptionQueue({
+      config: { apiKey: 'k', baseUrl: 'https://example.invalid/v1' },
+      store, env: {},
+      download: async () => Buffer.from('audio'),
+      fetchImpl: async () => ({ ok: false, status: 500, text: async () => 'boom' }),
+    });
+    const rf = await failQueue.enqueue(job('VN3'));
+    assert.ok(!rf.stored);
+    assert.strictEqual(store.getLastMessages(g, 10).length, 2); // nothing misleading stored
+
+    const bigQueue = createTranscriptionQueue({
+      config: { apiKey: 'k', baseUrl: 'https://example.invalid/v1' },
+      store, env: {},
+      download: async () => { throw new Error('must not download oversized audio'); },
+      fetchImpl: async () => { throw new Error('must not call API'); },
+    });
+    const rb = await bigQueue.enqueue({
+      ...job('VN4'),
+      msg: { key: { id: 'VN4' }, message: { audioMessage: { ptt: true, seconds: 900 } } },
+    });
+    assert.ok(!rb.stored && /over the 600s/.test(rb.reason));
+    store.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+
+  console.log(`\nFEATURE TESTS: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
+})();

@@ -23,7 +23,10 @@ const MAX_MESSAGES_PER_SUMMARY = 2000;
 // behind "I could not build a summary from those messages". Budgets are
 // therefore sized for reasoning + answer; the prompt's word caps, not
 // max_tokens, control visible length.
-const TOKEN_BUDGETS = { chunk: 4000, brief: 4000, full: 6000, forme: 3000, vibe: 2500 };
+const TOKEN_BUDGETS = {
+  chunk: 4000, brief: 4000, full: 6000, forme: 3000, vibe: 2500,
+  verifyBrief: 4000, verifyFull: 6000,
+};
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -36,10 +39,39 @@ function formatTime(ts) {
 }
 
 function formatMessageLine(m) {
-  const name = m.sender_name || m.sender_jid.split('@')[0];
+  const name = m.sender_name || (m.sender_jid || '').split('@')[0] || 'Unknown';
   // Keep long messages largely intact — they usually carry the detail.
-  const text = m.text.length > 1200 ? m.text.slice(0, 1200) + '…' : m.text;
-  return `[${formatTime(m.timestamp)}] ${name}: ${text}`;
+  const raw = String(m.text || '');
+  const text = raw.length > 1200 ? raw.slice(0, 1200) + '… [truncated]' : raw;
+  // Media marker: a caption alone reads like typed text; the reader of
+  // the notes must know an image/voice note was shared, and by whom.
+  // Voice transcripts already carry a [voice note] prefix in text.
+  const media = m.media_type && m.media_type !== 'text' && !text.startsWith('[voice note]')
+    ? `[${m.media_type}] ` : '';
+  // Reply context: without this, "yes, agreed" loses who asked what.
+  let reply = '';
+  if (m.quoted_text) {
+    const q = String(m.quoted_text).length > 200
+      ? String(m.quoted_text).slice(0, 200) + '…' : String(m.quoted_text);
+    reply = m.quoted_sender_name
+      ? ` (replying to ${m.quoted_sender_name}: "${q}")`
+      : ` (replying to: "${q}")`;
+  }
+  return `[${formatTime(m.timestamp)}] ${name}${reply}: ${media}${text}`;
+}
+
+// Lines for one chunk, with the tail of the previous chunk repeated as
+// labelled context so a thread crossing the boundary keeps its start.
+// Context lines must not be re-counted as new events.
+function buildChunkLines(chunk, previousChunk) {
+  const lines = [];
+  if (previousChunk && previousChunk.length) {
+    lines.push('CONTEXT ONLY (end of previous section, for thread continuity — do not report these again as new):');
+    for (const m of previousChunk.slice(-3)) lines.push(formatMessageLine(m));
+    lines.push('NEW MESSAGES IN THIS SECTION:');
+  }
+  for (const m of chunk) lines.push(formatMessageLine(m));
+  return lines;
 }
 
 // Split messages into chunks by character count, never splitting one message.
@@ -170,7 +202,31 @@ const SPECIFICITY_RULES =
   'thing, and explain what any nickname, abbreviation, inside joke, or ' +
   'reference to an earlier event means, using only what the messages ' +
   'themselves explain. If the messages do not explain it, say so in ' +
-  'the unresolved section instead of leaving the reader to guess.';
+  'the unresolved section instead of leaving the reader to guess.\n' +
+  '- Reply context in the input looks like: Name (replying to Other: ' +
+  '"quoted text"): message. Use it to state who was answering whom and ' +
+  'what question or proposal the reply settles. A bare "yes/agreed/ok" ' +
+  'must be reported as agreement with the quoted thing, by name.\n' +
+  '- Understand Nigerian Pidgin and informal Nigerian English on its ' +
+  'own terms (abeg = please, no wahala = no problem, make we = let us, ' +
+  'dey = is/are, fit = can/may, o/oo = emphasis, gist = news/chat). ' +
+  'Report the meaning and tone faithfully; do not sanitise it into ' +
+  'formal claims, do not treat teasing as a literal accusation, and ' +
+  'keep a short Pidgin quote when the wording carries the joke or ' +
+  'the seriousness. If a Pidgin phrase is genuinely ambiguous, say so.\n' +
+  '- Track value changes, not just values. When a price/amount/figure ' +
+  'is negotiated or corrected, report the progression (first quoted, ' +
+  'countered, final agreed) and label superseded figures as no longer ' +
+  'current. The reader must never be left thinking an old price is ' +
+  'the price. State money direction: who pays whom, who has paid, ' +
+  'who still owes, and the deadline.\n' +
+  '- Give the reason behind a decision or rejection when stated ' +
+  '("school field ruled out because repairs lock the gate"), not only ' +
+  'the outcome. A decision without its reason reads like a guess.\n' +
+  '- Rank by importance, not by volume: what needs the requester, ' +
+  'decisions, actions, deadlines and money first; unresolved ' +
+  'disagreements next; background topics after; banter last and ' +
+  'briefest. Ten joke messages never outrank one decision.';
 
 const CHUNK_SYSTEM =
   'You extract detailed, factual notes from a WhatsApp group chat for a ' +
@@ -181,41 +237,52 @@ const CHUNK_SYSTEM =
 
 function chunkPrompt(lines) {
   return (
-    'Extract detailed notes from this section of a WhatsApp group chat, ' +
-    'in chronological order. Be thorough: it is better to include a ' +
-    'detail that later turns out minor than to drop one that mattered.\n\n' +
+    'Extract detailed notes from this section of a WhatsApp group chat. ' +
+    'Organise by THREAD/TOPIC, not as a flat message list: a reader of ' +
+    'your notes must see each conversation thread whole — who started ' +
+    'it, what each person wanted, how positions moved, and where it ' +
+    'landed. Be thorough: losing a name, number, reason or outcome ' +
+    'here means the final summary cannot recover it.\n\n' +
     'Use exactly these headings. Under a heading with nothing in it, ' +
     'write "None stated in this section."\n\n' +
-    'Timeline:\n' +
-    '- [date time] Name — what happened / what they said, in order. ' +
-    'Group rapid back-and-forth on one topic into one entry that still ' +
-    'names each person\'s position.\n\n' +
-    'Topics in detail:\n' +
-    '- Topic name: who raised it and why; the key points each person ' +
-    'made; any disagreement and who held which view; how it ended ' +
-    '(decision, dropped, still open, or moved elsewhere).\n\n' +
+    'Threads / topics:\n' +
+    '- Topic name: who raised it and why (their intent); each named ' +
+    'person\'s position/stance and reason; replies that settle a ' +
+    'question (who answered whom, with what answer); any value change ' +
+    'in order (first figure → counter → final, superseded labelled); ' +
+    'how the thread ended: decided (with reason), dropped, still open ' +
+    '(waiting on whom), or moved elsewhere. Keep one thread together ' +
+    'even if other topics interleaved with it.\n\n' +
     'Decisions:\n' +
-    '- What was decided, who decided/agreed, and any date/time it takes ' +
-    'effect. A suggestion nobody agreed to is not a decision — put it ' +
-    'under Topics or Unresolved instead.\n\n' +
+    '- What was decided, who decided/agreed, the reason given, and any ' +
+    'date/time it takes effect. A suggestion nobody agreed to is not a ' +
+    'decision — put it under Threads or Unresolved instead.\n\n' +
     'Actions:\n' +
-    '- Name — exact task they agreed or were asked to do, deadline if stated.\n\n' +
+    '- Name — exact task they agreed or were asked to do, for whom, ' +
+    'deadline if stated, and whether they accepted or have not replied.\n\n' +
     'Questions with no answer yet:\n' +
-    '- Name asked: "exact question" — who it was directed at, if anyone.\n\n' +
+    '- Name asked Person: "exact question" — context in a few words. ' +
+    'Include questions to someone absent/silent; mark "no reply in ' +
+    'this section". A question answered later in the section belongs ' +
+    'in its thread with the answer, not here.\n\n' +
     'Who mentioned whom:\n' +
     '- Sender → Person mentioned/asked/replied to: what was said to or ' +
     'about them, and whether they replied in this section and what they ' +
     'said. Include every directed question, request, assignment, and ' +
     'mention by name, not only @-mentions.\n\n' +
     'Numbers, money, dates and links:\n' +
-    '- Every amount, price, quantity, date, deadline, account/detail, ' +
-    'and link mentioned, with who mentioned it and what it was for.\n\n' +
+    '- Every amount, price, quantity, date, deadline and link, with who ' +
+    'mentioned it, what it was for, money direction (who pays/paid/' +
+    'owes whom), and current status: final/current or superseded by ' +
+    'a later figure (name the replacement).\n\n' +
     'Social / banter:\n' +
-    '- Jokes, greetings, celebrations, teasing — one line each, clearly ' +
-    'separate from serious content.\n\n' +
+    '- Jokes, greetings, celebrations, teasing — one line each, who ' +
+    'teased whom about what, clearly separate from serious content. ' +
+    'Pidgin banter keeps its flavour in a short quote.\n\n' +
     'Unresolved / unclear:\n' +
     '- Anything left hanging, contradictory, or impossible to tell from ' +
-    'these messages alone. Name the ambiguity instead of smoothing it over.\n\n' +
+    'these messages alone: who is waiting on whom, what exactly is ' +
+    'unknown. Name the ambiguity instead of smoothing it over.\n\n' +
     'Messages:\n' +
     lines.join('\n')
   );
@@ -236,15 +303,57 @@ function lengthGuidance(count) {
   return 'Aim for roughly 1,800-2,500 words if the content needs it. Do not compress thousands of messages into a short list of topic names.';
 }
 
-// Brief mode: one phone screen. Length follows substance, not count —
-// 100 messages that are mostly banter must produce a shorter brief than
-// 100 messages full of decisions. Hard caps below are the whole point:
-// summarising must not mean reading another long message.
-function briefLengthGuidance(count) {
-  if (count < 50) return 'HARD LIMIT: 120-200 words total. One short phone screen.';
-  if (count < 200) return 'HARD LIMIT: 180-280 words total. One phone screen — if most messages were banter/greetings, come in under this.';
-  if (count < 1000) return 'HARD LIMIT: 280-450 words total.';
-  return 'HARD LIMIT: 600 words total, even for thousands of messages.';
+// Brief mode: one phone screen. Length follows SUBSTANCE DENSITY,
+// not just count: 100 banter messages must produce a shorter brief
+// than 100 messages full of decisions, money and questions — and a
+// dense 100 may use the top of the range so nuance survives. Hard
+// caps remain: summarising must not mean reading another long message.
+function densityScore(messages) {
+  const msgs = messages || [];
+  if (!msgs.length) return 0;
+  let signals = 0;
+  const speakers = new Set();
+  for (const m of msgs) {
+    const t = String(m.text || '');
+    speakers.add(m.sender_jid || m.sender_name || '');
+    if (/\?/.test(t)) signals += 1;                                   // questions
+    if (/₦|NGN|naira|\b\d{1,3}(,\d{3})+\b|\b\d+k\b/i.test(t)) signals += 1.5; // money/figures
+    if (/\b(decided|agreed|deadline|before|deposit|pay|paid|owe|book|confirm|please|need|must|tomorrow)\b/i.test(t)) signals += 1;
+    if (t.length > 180) signals += 0.5;                               // substantive length
+    if (m.quoted_text) signals += 0.5;                                // threaded replies
+  }
+  // Signals per message, lightly boosted by speaker spread.
+  return signals / msgs.length + Math.min(speakers.size, 8) * 0.02;
+}
+
+function briefWordRange(count, density = 0.5) {
+  const base = count < 50 ? [120, 200]
+    : count < 200 ? [180, 280]
+    : count < 1000 ? [280, 450]
+    : [450, 600];
+  const d = Number.isFinite(Number(density)) ? Number(density) : 0.5;
+  // Low substance (mostly banter/greetings): shrink toward 70%.
+  // High substance (decisions/money/questions dense): allow +15%,
+  // still capped so a brief never becomes the long message it replaces.
+  const scale = d < 0.25 ? 0.7 : d < 0.45 ? 0.9 : d < 1.1 ? 1.0 : 1.15;
+  const round10 = (n) => Math.round(n / 10) * 10;
+  const low = Math.max(80, round10(base[0] * scale));
+  const high = Math.min(count < 200 ? 320 : 650, Math.max(120, low + 40, round10(base[1] * scale)));
+  return [low, high];
+}
+
+function briefLengthGuidance(count, density = 0.5) {
+  const [low, high] = briefWordRange(count, density);
+  const d = Number.isFinite(Number(density)) ? Number(density) : 0.5;
+  const substance = d < 0.25
+    ? ' Most of these messages are light (banter/greetings) — come in at or under the low end; do not pad.'
+    : d >= 1.1
+      ? ' These messages are dense with decisions/money/questions — use the full range so outcomes and reasons survive.'
+      : '';
+  if (count < 50) return `HARD LIMIT: ${low}-${high} words total. One short phone screen.${substance}`;
+  if (count < 200) return `HARD LIMIT: ${low}-${high} words total. One phone screen.${substance}`;
+  if (count < 1000) return `HARD LIMIT: ${low}-${high} words total.${substance}`;
+  return `HARD LIMIT: ${high} words total, even for thousands of messages.${substance}`;
 }
 
 const BRIEF_SYSTEM =
@@ -254,19 +363,23 @@ const BRIEF_SYSTEM =
   'cut whole minor topics before you cut the who/what/outcome from a ' +
   'topic you keep.\n\n' + SPECIFICITY_RULES;
 
-function briefPrompt({ chunkSummaries, mentions, label, count, truncated, requesterName }) {
+function briefPrompt({ chunkSummaries, mentions, label, count, truncated, requesterName, density = 0.5 }) {
   const mentionLines = mentions.length > 0 ? mentions.map(formatMessageLine).join('\n') : 'None.';
   return (
     `Write ONE brief catch-up summary of a WhatsApp group chat (${label}, ${count} messages) from the detailed notes below. ` +
-    `The person who asked is ${requesterName || 'the requester'}.\n\n${briefLengthGuidance(count)}\n\n` +
+    `The person who asked is ${requesterName || 'the requester'}.\n\n${briefLengthGuidance(count, density)}\n\n` +
     `Detailed notes:\n${chunkSummaries.join('\n---\n')}\n\n` +
     `Messages that mention the requester:\n${mentionLines}\n\n` +
     `Use EXACTLY these sections, in this order, WhatsApp formatting only (*bold* headings, • bullets). ` +
     `No timeline, no banter section, no contributor list, no numbers section — inline a number/date only when it is decision-critical. ` +
     `If a section has nothing, write "None stated in these messages." on one line.\n\n` +
     `📋 *Brief summary* (${label} · ${count} messages${truncated ? ' · most recent ' + MAX_MESSAGES_PER_SUMMARY : ''})\n\n` +
-    `*TL;DR*\n3-4 concrete lines, each naming who and what/outcome.\n\n` +
-    `*Key topics*\n• Max 5 bullets. Each: Topic — who raised it, key position(s) by name, outcome (decided/dropped/still open).\n\n` +
+    `*TL;DR*\nFirst line answers "what needs ${requesterName || 'you'}?" — the exact ask/action waiting on them, or "Nothing needs you from these messages." ` +
+    `Then 2-3 concrete lines: the biggest outcome(s), each naming who, what, and the final figure/date where one exists. ` +
+    `A reader who stops here must know what happened and whether they owe anyone a reply.\n\n` +
+    `*Key topics*\n• Max 5 bullets, most important first (decisions/money/deadlines before background, banter never here). ` +
+    `Each: Topic — who raised it, key position(s) by name with reasons, outcome (decided because…/dropped/still open waiting on whom). ` +
+    `Negotiated figures show final value, with the starting figure only if the change matters.\n\n` +
     `*Decisions/actions*\n• Decision, or "Name — exact task, deadline if stated".\n\n` +
     `*Mentions of you*\n• Who mentioned/asked/assigned ${requesterName || 'you'}, exact ask, reply still needed or not.\n\n` +
     `*Still open*\n• Unanswered questions and unresolved items, who is waiting on whom.\n\n` +
@@ -327,8 +440,9 @@ function finalPrompt({ chunkSummaries, mentions, contributors, label, count, tru
     `Use WhatsApp formatting only (*bold* for headings, • for bullets). No markdown tables, no # headings.\n\n` +
     `📋 *Catch-up summary* (${label} · ${count} messages${truncated ? ' · showing the most recent ' + MAX_MESSAGES_PER_SUMMARY : ''})\n\n` +
     `*TL;DR*\n` +
-    `5-7 concrete lines: the most important things that happened, each naming who and what. ` +
-    `No vague lines — a reader who only reads this section should still know the real outcomes.\n\n` +
+    `First line answers "what needs ${requesterName || 'you'}?" — exact asks/actions waiting on them, or "Nothing needs you from these messages." ` +
+    `Then 4-6 concrete lines ranked by importance: decisions, money, deadlines, unresolved disagreements — each naming who, what, and final figure/date. ` +
+    `No vague lines — a reader who only reads this section should still know the real outcomes and what is still open.\n\n` +
     `*What happened, in order*\n` +
     `• [date time] — the sequence of events, so the reader can follow how one thing led to the next.\n\n` +
     `*Main topics in detail*\n` +
@@ -340,7 +454,7 @@ function finalPrompt({ chunkSummaries, mentions, contributors, label, count, tru
     `*Action items*\n` +
     `• Name — exact task, deadline if stated. Mark anything assigned to ${requesterName || 'the requester'} clearly.\n\n` +
     `*Numbers, money, dates and links*\n` +
-    `• Every amount, price, date, deadline and link mentioned, with who mentioned it and what it was for.\n\n` +
+    `• Every amount, price, date, deadline and link, with who mentioned it, what it was for, money direction (who pays/paid/owes whom), and status: final/current, or superseded by which later figure.\n\n` +
     `*Unanswered questions*\n` +
     `• Name asked: "exact question" — who it was directed at, if anyone.\n\n` +
     `*Who mentioned whom*\n` +
@@ -364,11 +478,103 @@ function finalPrompt({ chunkSummaries, mentions, contributors, label, count, tru
 
 async function extractChunkNotes(messages, config) {
   const chunkSummaries = [];
-  for (const chunk of chunkMessages(messages)) {
-    const notes = await callLLM(config, CHUNK_SYSTEM, chunkPrompt(chunk.map(formatMessageLine)), TOKEN_BUDGETS.chunk);
+  const chunks = chunkMessages(messages);
+  for (let i = 0; i < chunks.length; i++) {
+    const notes = await callLLM(
+      config, CHUNK_SYSTEM,
+      chunkPrompt(buildChunkLines(chunks[i], i > 0 ? chunks[i - 1] : null)),
+      TOKEN_BUDGETS.chunk
+    );
     if (notes) chunkSummaries.push(notes);
   }
   return chunkSummaries;
+}
+
+// ---- Self-check pass ----
+// A draft summary is checked against the chunk notes before anyone
+// sees it: missing decisions/actions/numbers/names, invented facts,
+// vague filler, dangling pronouns, unanswered who-asked-whom. This is
+// the pass that stops "summary is worse than scrolling": gaps are
+// fixed from the notes, not left for the reader to discover.
+// Cost/latency: one extra LLM call. For briefs it runs only when the
+// notes actually contain decisions/actions/numbers/questions (or the
+// draft fails the deterministic lint) — a banter-only brief does not
+// pay for verification. Full summaries always self-check (they are
+// the comprehensive record). SUMMARY_SELF_CHECK=0 disables.
+const VAGUE_FILLER = [
+  /various topics were discussed/i,
+  /members shared (their )?(opinions|thoughts)/i,
+  /there was a discussion about/i,
+  /some people (agreed|said|felt)/i,
+  /several (topics|issues) (were|came up)/i,
+  /the group discussed/i,
+];
+function lintSummary(text) {
+  const issues = [];
+  const t = String(text || '');
+  for (const re of VAGUE_FILLER) if (re.test(t)) issues.push(`vague filler: ${re.source}`);
+  if (/(he|she|they) (said|agreed|will|would|asked)/i.test(t) &&
+      !/[A-Z][a-z]+ (said|agreed|will|would|asked)/.test(t)) {
+    issues.push('possible dangling pronoun attribution');
+  }
+  return issues;
+}
+function notesAreSubstantive(chunkSummaries) {
+  const notes = (chunkSummaries || []).join('\n');
+  return /(₦|NGN|naira|\b\d{1,3}(,\d{3})+\b|deadline|decided|agreed|action|asked|owe|paid|deposit)/i.test(notes);
+}
+function shouldSelfCheck({ mode, chunkSummaries, draft, env = process.env }) {
+  const v = String((env && env.SUMMARY_SELF_CHECK) || '').trim();
+  if (/^(0|false|no|off)$/i.test(v)) return false;
+  if (!draft) return false;
+  if (mode === 'full') return true;
+  return notesAreSubstantive(chunkSummaries) || lintSummary(draft).length > 0;
+}
+function verifyPrompt({ draft, chunkSummaries, mode, requesterName }) {
+  return (
+    `You are verifying a draft ${mode} WhatsApp summary against the detailed notes it was written from. ` +
+    `The requester is ${requesterName || 'the requester'}.\n\n` +
+    `Check ONLY for these failures:\n` +
+    `1. Missing: a decision, action, deadline, final money figure, or directed question to the requester that is in the notes but absent from the draft.\n` +
+    `2. Invented: any name, number, date, decision or outcome in the draft that is not in the notes.\n` +
+    `3. Stale figure presented as current when the notes show it was superseded/negotiated to a final value.\n` +
+    `4. Vague filler or dangling pronouns (he/she/they/it with no named person) instead of who did what.\n` +
+    `5. A question/mention with no who-asked-whom or no reply status where the notes give one.\n` +
+    `6. Banter/Pidgin teasing reported as a serious fact or decision, or a serious point dismissed as banter.\n` +
+    `7. TL;DR does not say what needs the requester (or that nothing does).\n\n` +
+    `If the draft has NONE of these failures, reply with exactly: OK\n` +
+    `If it has any, reply with the FULL corrected summary only — same format, same sections, same length limit — ` +
+    `fixing every failure from the notes, inventing nothing. No explanation, no preamble.\n\n` +
+    `Detailed notes:\n${(chunkSummaries || []).join('\n---\n')}\n\nDraft summary:\n${draft}`
+  );
+}
+function parseSelfCheckResult(result, draft) {
+  const t = String(result || '').trim();
+  if (!t || /^OK\.?$/i.test(t)) return { text: draft, revised: false };
+  // Accept a revision only if it still looks like the summary (has a
+  // bold section heading); otherwise keep the draft rather than
+  // replacing it with verifier chatter.
+  if (/\*[^*]{2,60}\*/.test(t) && t.length > 80) return { text: t, revised: true };
+  return { text: draft, revised: false };
+}
+async function selfCheck(config, { draft, chunkSummaries, mode, requesterName }) {
+  if (!shouldSelfCheck({ mode, chunkSummaries, draft })) return draft;
+  try {
+    const budget = mode === 'full' ? TOKEN_BUDGETS.verifyFull : TOKEN_BUDGETS.verifyBrief;
+    const result = await callLLM(
+      config,
+      'You verify WhatsApp summaries against source notes. You reply OK or a corrected summary, nothing else.',
+      verifyPrompt({ draft, chunkSummaries, mode, requesterName }),
+      budget
+    );
+    const parsed = parseSelfCheckResult(result, draft);
+    if (parsed.revised) console.log(`Summary self-check revised the ${mode} draft.`);
+    return parsed.text;
+  } catch (err) {
+    // Verification must never kill a summary that already exists.
+    console.error('Summary self-check failed, keeping draft:', err.message);
+    return draft;
+  }
 }
 
 // Returns { text, brief, full, mode }. Chunk notes are extracted once;
@@ -379,13 +585,15 @@ async function summarizeDetailed(messages, { config, requesterName, mentions, co
   if (messages.length === 0) return null;
   const truncated = messages.length >= MAX_MESSAGES_PER_SUMMARY;
   const chunkSummaries = await extractChunkNotes(messages, config);
-  const base = { chunkSummaries, mentions, contributors, label, count: messages.length, truncated, requesterName };
+  const base = { chunkSummaries, mentions, contributors, label, count: messages.length, truncated, requesterName, density: densityScore(messages) };
   let brief = null; let full = null;
   if (mode === 'brief' || cacheFull) {
     brief = await callLLM(config, BRIEF_SYSTEM, briefPrompt(base), TOKEN_BUDGETS.brief);
+    brief = await selfCheck(config, { draft: brief, chunkSummaries, mode: 'brief', requesterName });
   }
   if (mode === 'full' || cacheFull) {
     full = await callLLM(config, FINAL_SYSTEM, finalPrompt(base), TOKEN_BUDGETS.full);
+    full = await selfCheck(config, { draft: full, chunkSummaries, mode: 'full', requesterName });
   }
   return { text: mode === 'full' ? full : brief, brief, full, mode };
 }
@@ -415,6 +623,7 @@ module.exports = {
   summarizeDetailed,
   summarizeForme,
   summarizeVibe,
+  briefWordRange, densityScore,
   MAX_MESSAGES_PER_SUMMARY,
   // Exported for tests / prompt inspection; not used by the bot at runtime.
   _chunkPrompt: chunkPrompt,
@@ -425,6 +634,13 @@ module.exports = {
   _briefLengthGuidance: briefLengthGuidance,
   _formatMessageLine: formatMessageLine,
   _chunkMessages: chunkMessages,
+  _buildChunkLines: buildChunkLines,
+  _verifyPrompt: verifyPrompt,
+  _lintSummary: lintSummary,
+  _shouldSelfCheck: shouldSelfCheck,
+  _parseSelfCheckResult: parseSelfCheckResult,
+  _notesAreSubstantive: notesAreSubstantive,
+  _specificityRules: SPECIFICITY_RULES,
   _buildLlmBody: buildLlmBody,
   _tokenBudgets: TOKEN_BUDGETS,
 };
