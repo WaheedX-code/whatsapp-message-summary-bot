@@ -7,7 +7,7 @@ const path = require('path');
 const features = require('../src/features');
 const summarize = require('../src/summarize');
 const { parseSummaryArg, parseCommand } = require('../src/commands');
-const { scoreSummary } = require('./eval-summary');
+const { scoreSummary, normalizeForEval } = require('./eval-summary');
 const { createTranscriptionQueue, transcribeAudio, transcribeEnabled } = require('../src/transcribe');
 const Store = require('../src/store');
 
@@ -395,6 +395,90 @@ check('eval harness scores ground truth, catches stale figure + filler', () => {
   assert.ok(r2.failed.length >= 5, r2.failed.join('; '));
   const fixture = fs.readFileSync(path.join(__dirname, 'adversarial-four-export.txt'), 'utf8');
   assert.ok(fixture.includes('[voice note]') && fixture.includes('no wahala'));
+});
+
+
+// ---- Live-eval iteration (23 Dec 2026, adversarial brief 8/13) ----
+check('money semantics: total vs each never inferred, deposit/contribution/balance distinct', () => {
+  const rules = summarize._specificityRules;
+  for (const needle of ['MONEY SEMANTICS', 'never infer', 'ONLY when the messages explicitly say each',
+    'Deposit, contribution, balance', 'who pays whom', 'Sanity-check the arithmetic']) {
+    assert.ok(rules.includes(needle), needle);
+  }
+  const chunk = summarize._chunkPrompt(['x']);
+  assert.ok(chunk.includes('total vs each/per-person') && chunk.includes('parts add'));
+  const brief = summarize._briefPrompt({ chunkSummaries: ['n'], mentions: [], label: 'x', count: 23, truncated: false, requesterName: 'Mubeen', density: 1.5 });
+  assert.ok(brief.includes('total to <recipient>') && brief.includes('only if the notes explicitly say so'));
+});
+check('brief anti-repetition structure: TL;DR 2 lines, detail once, actions no restate', () => {
+  const b = summarize._briefPrompt({ chunkSummaries: ['n'], mentions: [], label: 'x', count: 23, truncated: false, requesterName: 'Mubeen', density: 1.5 });
+  for (const needle of ['ANTI-REPETITION RULE', 'AT MOST TWICE', 'MAX 2 lines, about 45 words',
+    'carries the detail ONCE', 'Do not restate a decision', 'Covered above',
+    'one allowed repeat', 'No recap of settled topics', '140-200']) {
+    assert.ok(b.includes(needle), needle);
+  }
+  assert.deepStrictEqual(summarize.briefWordRange(23, 1.5), [140, 200]); // dense 23 msgs, not 260
+});
+check('brief rules: negotiation progression, both disagreement sides, banter line, voice marker', () => {
+  const b = summarize._briefPrompt({ chunkSummaries: ['n'], mentions: [], label: 'x', count: 23, truncated: false, requesterName: 'Mubeen', density: 1.5 });
+  for (const needle of ['compact progression', 'first → counter → final',
+    'BOTH positions with quantities', 'Banter: one labelled line only',
+    '[voice note]:', 'who teased whom']) {
+    assert.ok(b.includes(needle), needle);
+  }
+  const rules = summarize._specificityRules;
+  assert.ok(rules.includes('exactly one labelled') && rules.includes('Keep source markers'));
+});
+check('briefLint: word ceiling + repeated figures force self-check', () => {
+  const long = Array(260).fill('word').join(' ');
+  assert.strictEqual(summarize._wordCount(long), 260);
+  assert.ok(summarize._briefLint(long, 23, 1.5).some((i) => i.includes('brief too long')));
+  assert.strictEqual(summarize._briefLint(Array(180).fill('word').join(' '), 23, 1.5).length, 0);
+  const repeated = 'Deposit ₦20,000 due. Deposit ₦20,000 to Tunde. Still open: ₦20,000 deposit.';
+  assert.ok(summarize._briefLint(repeated, 23, 1.5).some((i) => i.includes('repeated 3 times')));
+  assert.ok(summarize._shouldSelfCheck({ mode: 'brief', chunkSummaries: ['banter'], draft: long, count: 23, density: 1.5, env: {} }));
+  const vp = summarize._verifyPrompt({ draft: long, chunkSummaries: ['n'], mode: 'brief', requesterName: 'Mubeen', count: 23, density: 1.5 });
+  for (const needle of ['Money semantics invented', 'Repetition (brief)', '260 words', 'ceiling is 200',
+    'MUST be within range', 'Banter present in the notes but omitted']) {
+    assert.ok(vp.includes(needle), needle);
+  }
+});
+check('eval robustness: actual live summary — content passes, real omissions still fail', () => {
+  assert.strictEqual(normalizeForEval('Ada paid ₦10k, Bola ₦10,000'), 'Ada paid 10000, Bola 10000');
+  const checklists = JSON.parse(fs.readFileSync(path.join(__dirname, 'summary-checklist.json'), 'utf8'));
+  // Verbatim live brief from the Oracle server run (23 Dec 2026).
+  const live = [
+    '*TL;DR*',
+    'Mubeen – Ada asked you to borrow a canopy from your department for Saturday; no reply yet. Ada accepted a **₦50,000** generator hire (final price) and Tunde will book it; deposit **₦20,000** each due **26 Dec** (Ada paid ₦10k, Bola pays ₦10k on 23 Dec, Funmi pending).',
+    '*Key topics*',
+    '• Generator price – Ada raised, Tunde secured a final **₦50,000** quote (transport cost limit); Ada accepted, Tunde to book.',
+    '• Deposit – Tunde set **₦20,000** payable to him by **26 Dec**; Ada confirmed ₦10k receipt, Bola owes ₦10k (pay 23 Dec), Funmi unable to pay yet.',
+    '• Diesel inclusion – Chidi asked if diesel is covered; Funmi said vendor claimed it is, Tunde will confirm tomorrow – still open.',
+    '• Long cable – Emeka reported vendor will bring cables; Ada thanked, issue resolved.',
+    '• Canopy request – Ada → Mubeen: “you fit borrow canopy from your department for Saturday?” – no reply recorded.',
+    '*Decisions/actions*',
+    '• Ada — accepted **₦50,000** generator price, Tunde to book (immediate).',
+    '• Tunde — collect **₦20,000** deposit from each by **26 Dec**; ask vendor about diesel inclusion (by next day).',
+    '• Emeka — informed group cables will be provided (resolved).',
+    '*Mentions of you*',
+    '• Ada → Mubeen: “Mubeen abeg, you fit borrow canopy from your department for Saturday?” – still awaiting your reply.',
+    '*Still open*',
+    '• Diesel inclusion confirmation – Tunde awaiting vendor reply.',
+    '• Funmi’s deposit payment – bank app issue, no new date.',
+  ].join('\n');
+  const r = scoreSummary(live, checklists.adversarial);
+  // Content that WAS present no longer fails on ₦10k / "payable to him" form:
+  for (const label of ['deposit 20000 to Tunde before Fri 26 Dec', 'Ada paid 10000 confirmed', 'Bola owes, pays 23 Dec']) {
+    assert.ok(r.passed.includes(label), label + ' should pass; failed: ' + r.failed.join('; '));
+  }
+  // Real omissions still fail — eval distinguishes, not gamed:
+  for (const label of ['negotiation progression or superseded 60000', 'banter labelled, United teasing not fact']) {
+    assert.ok(r.failed.includes(label), label + ' should still fail');
+  }
+  // mustNot stays strict in k-form:
+  const stale = scoreSummary('Generator final 60k accepted. Various topics were discussed.', checklists.adversarial);
+  assert.ok(stale.failed.includes('NOT: old generator price presented as final'));
+  assert.ok(stale.failed.includes('NOT: vague filler'));
 });
 
 // ---- Async: transcription queue (mocked) ----

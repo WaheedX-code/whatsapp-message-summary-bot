@@ -226,7 +226,32 @@ const SPECIFICITY_RULES =
   '- Rank by importance, not by volume: what needs the requester, ' +
   'decisions, actions, deadlines and money first; unresolved ' +
   'disagreements next; background topics after; banter last and ' +
-  'briefest. Ten joke messages never outrank one decision.';
+  'briefest. Ten joke messages never outrank one decision.\n' +
+  '- MONEY SEMANTICS — never infer them. A total is not per-person ' +
+  'and a per-person amount is not a total: write "each" / "per ' +
+  'person" ONLY when the messages explicitly say each/per person/' +
+  'everyone pays that amount. Deposit, contribution, balance and ' +
+  'full price are different things; never rename one as another. ' +
+  'For every money item state, in one place: total or per-person ' +
+  'exactly as stated, who pays whom, amount, deadline, and paid/' +
+  'owed status per named person. Sanity-check the arithmetic: if ' +
+  'named parts already equal or exceed a stated total, do not ' +
+  'present another person as owing that same total — report the ' +
+  'figures as stated and flag the conflict as unclear.\n' +
+  '- When a figure was negotiated or corrected, give the compact ' +
+  'progression in one phrase (first figure → counter-figure → ' +
+  'final figure + reason), with superseded figures labelled as ' +
+  'superseded. Omitting the progression hides how the final ' +
+  'figure was reached.\n' +
+  '- A disagreement needs BOTH positions with their quantities/' +
+  'reasons and who holds each, plus what would settle it and who ' +
+  'is checking. One side alone is a flattened summary.\n' +
+  '- Banter present in the messages gets exactly one labelled ' +
+  'banter line in a brief (who teased whom about what) — never ' +
+  'reported as fact, never omitted entirely, never expanded.\n' +
+  '- Keep source markers: a point that came from a [voice note] ' +
+  'transcript is attributed as "Name [voice note]: ..." so the ' +
+  'reader knows it was spoken, not typed.';
 
 const CHUNK_SYSTEM =
   'You extract detailed, factual notes from a WhatsApp group chat for a ' +
@@ -274,7 +299,13 @@ function chunkPrompt(lines) {
     '- Every amount, price, quantity, date, deadline and link, with who ' +
     'mentioned it, what it was for, money direction (who pays/paid/' +
     'owes whom), and current status: final/current or superseded by ' +
-    'a later figure (name the replacement).\n\n' +
+    'a later figure (name the replacement). Record money semantics ' +
+    'exactly: total vs each/per-person (each only if explicitly ' +
+    'stated), deposit vs contribution vs balance, recipient, ' +
+    'deadline, paid/owed per person, and whether named parts add ' +
+    'up to the stated total. Record the full negotiation ' +
+    'progression with who proposed each figure. Mark points sourced ' +
+    'from a [voice note] transcript as voice-note sourced.\n\n' +
     'Social / banter:\n' +
     '- Jokes, greetings, celebrations, teasing — one line each, who ' +
     'teased whom about what, clearly separate from serious content. ' +
@@ -338,7 +369,7 @@ function briefWordRange(count, density = 0.5) {
   const scale = d < 0.25 ? 0.7 : d < 0.45 ? 0.9 : d < 1.1 ? 1.0 : 1.15;
   const round10 = (n) => Math.round(n / 10) * 10;
   const low = Math.max(80, round10(base[0] * scale));
-  const high = Math.min(count < 200 ? 320 : 650, Math.max(120, low + 40, round10(base[1] * scale)));
+  const high = Math.min(count < 50 ? 200 : count < 200 ? 320 : 650, Math.max(120, low + 40, round10(base[1] * scale)));
   return [low, high];
 }
 
@@ -350,8 +381,8 @@ function briefLengthGuidance(count, density = 0.5) {
     : d >= 1.1
       ? ' These messages are dense with decisions/money/questions — use the full range so outcomes and reasons survive.'
       : '';
-  if (count < 50) return `HARD LIMIT: ${low}-${high} words total. One short phone screen.${substance}`;
-  if (count < 200) return `HARD LIMIT: ${low}-${high} words total. One phone screen.${substance}`;
+  if (count < 50) return `HARD LIMIT: ${low}-${high} words total, never above ${high}. One short phone screen. Count roughly as you write; cut repetition before cutting facts.${substance}`;
+  if (count < 200) return `HARD LIMIT: ${low}-${high} words total, never above ${high}. One phone screen. Count roughly as you write; cut repetition before cutting facts.${substance}`;
   if (count < 1000) return `HARD LIMIT: ${low}-${high} words total.${substance}`;
   return `HARD LIMIT: ${high} words total, even for thousands of messages.${substance}`;
 }
@@ -365,24 +396,36 @@ const BRIEF_SYSTEM =
 
 function briefPrompt({ chunkSummaries, mentions, label, count, truncated, requesterName, density = 0.5 }) {
   const mentionLines = mentions.length > 0 ? mentions.map(formatMessageLine).join('\n') : 'None.';
+  const [low, high] = briefWordRange(count, density);
   return (
     `Write ONE brief catch-up summary of a WhatsApp group chat (${label}, ${count} messages) from the detailed notes below. ` +
     `The person who asked is ${requesterName || 'the requester'}.\n\n${briefLengthGuidance(count, density)}\n\n` +
     `Detailed notes:\n${chunkSummaries.join('\n---\n')}\n\n` +
     `Messages that mention the requester:\n${mentionLines}\n\n` +
+    `ANTI-REPETITION RULE (this is where briefs fail): each fact, figure and outcome appears AT MOST TWICE — ` +
+    `once in the TL;DR and once in ONE detail section. Never restate the same deposit/decision/question in ` +
+    `TL;DR, Key topics, Decisions/actions and Still open. Detail lives in Key topics; other sections add ` +
+    `only what Key topics did not already say. If a section would only repeat, write one short line instead.\n\n` +
     `Use EXACTLY these sections, in this order, WhatsApp formatting only (*bold* headings, • bullets). ` +
-    `No timeline, no banter section, no contributor list, no numbers section — inline a number/date only when it is decision-critical. ` +
+    `No timeline, no contributor list, no numbers section — inline a number/date only when it is decision-critical. ` +
+    `Banter gets exactly one labelled line (see below), never a section of its own. ` +
     `If a section has nothing, write "None stated in these messages." on one line.\n\n` +
     `📋 *Brief summary* (${label} · ${count} messages${truncated ? ' · most recent ' + MAX_MESSAGES_PER_SUMMARY : ''})\n\n` +
-    `*TL;DR*\nFirst line answers "what needs ${requesterName || 'you'}?" — the exact ask/action waiting on them, or "Nothing needs you from these messages." ` +
-    `Then 2-3 concrete lines: the biggest outcome(s), each naming who, what, and the final figure/date where one exists. ` +
-    `A reader who stops here must know what happened and whether they owe anyone a reply.\n\n` +
-    `*Key topics*\n• Max 5 bullets, most important first (decisions/money/deadlines before background, banter never here). ` +
+    `*TL;DR*\nMAX 2 lines, about 45 words. First line answers "what needs ${requesterName || 'you'}?" — the exact ask/action waiting on them, or "Nothing needs you from these messages." ` +
+    `Second line: the single biggest outcome, naming who, what, and the final figure/date. No deposit breakdowns, no topic list here.\n\n` +
+    `*Key topics*\n• Max 5 bullets, most important first (decisions/money/deadlines before background). This section carries the detail ONCE. ` +
     `Each: Topic — who raised it, key position(s) by name with reasons, outcome (decided because…/dropped/still open waiting on whom). ` +
-    `Negotiated figures show final value, with the starting figure only if the change matters.\n\n` +
-    `*Decisions/actions*\n• Decision, or "Name — exact task, deadline if stated".\n\n` +
-    `*Mentions of you*\n• Who mentioned/asked/assigned ${requesterName || 'you'}, exact ask, reply still needed or not.\n\n` +
-    `*Still open*\n• Unanswered questions and unresolved items, who is waiting on whom.\n\n` +
+    `Negotiated figures: compact progression in one phrase (first → counter → final + reason, superseded labelled). ` +
+    `Disagreements: BOTH positions with quantities/reasons, who holds each, what settles it, who is checking. ` +
+    `Money in ONE compact bullet: "Deposit ₦<total> total to <recipient> by <deadline> — <Name> paid ₦<x> confirmed; <Name> owes ₦<y>, pays <date>; <Name> unpaid (<reason>)." ` +
+    `Write "each/per person" only if the notes explicitly say so; deposit/contribution/balance are not interchangeable. ` +
+    `A point from a voice note keeps its marker: "Name [voice note]: ...".\n` +
+    `• Banter: one labelled line only, if banter exists — who teased whom about what, clearly banter, not fact. Omit this bullet if there was no banter.\n\n` +
+    `*Decisions/actions*\n• ONLY next actions with owner + deadline that Key topics did not already state. Do not restate a decision or outcome from Key topics. ` +
+    `If every action is already covered above, write "Covered above." on one line.\n\n` +
+    `*Mentions of you*\n• One short line per mention: who mentioned/asked/assigned ${requesterName || 'you'}, exact ask, reply still needed or not. This is the one allowed repeat of the TL;DR ask — keep it to one line.\n\n` +
+    `*Still open*\n• Only unresolved items and who is waiting on whom. No recap of settled topics, no repeating figures already given.\n\n` +
+    `Before finishing, count your words: you must be within ${low}-${high}. If over, cut repeated facts first, then minor topics — never cut who/what/outcome, final figures, or who-asked-whom.\n` +
     `End with exactly this line: _Type !more for detail, !summary full for the comprehensive version._`
   );
 }
@@ -519,18 +562,50 @@ function lintSummary(text) {
   }
   return issues;
 }
+function wordCount(text) {
+  return String(text || '').split(/\s+/).filter(Boolean).length;
+}
+// Deterministic brief lint: length ceiling + repeated figures.
+// Live failure (23 Dec 2026): 260 words for 23 messages, same
+// deposit/decision restated in four sections. Prompt rules alone
+// did not hold, so over-length or repeated-figure drafts force the
+// self-check revision, which must shorten while keeping facts.
+function briefLint(text, count, density = 0.5) {
+  const issues = lintSummary(text);
+  const t = String(text || '');
+  if (Number.isFinite(Number(count)) && Number(count) > 0) {
+    const [low, high] = briefWordRange(Number(count), density);
+    const words = wordCount(t);
+    if (words > high * 1.15) {
+      issues.push(`brief too long: ${words} words, ceiling ${high} (range ${low}-${high}) — shorten to range, cut repetition first`);
+    }
+  }
+  // Same money figure stated 3+ times = section repetition.
+  const amounts = {};
+  const re = /(?:₦|NGN\s*)?(\d{1,3}(?:,\d{3})+|\d{4,}|\d+(?:\.\d+)?k)\b/gi;
+  let m;
+  while ((m = re.exec(t)) !== null) {
+    let v = m[1].toLowerCase().replace(/,/g, '');
+    if (v.endsWith('k')) v = String(Math.round(parseFloat(v) * 1000));
+    if (Number(v) >= 1000) amounts[v] = (amounts[v] || 0) + 1;
+  }
+  for (const [v, n] of Object.entries(amounts)) {
+    if (n > 2) issues.push(`figure ${v} repeated ${n} times — each fact at most twice (TL;DR + one section)`);
+  }
+  return issues;
+}
 function notesAreSubstantive(chunkSummaries) {
   const notes = (chunkSummaries || []).join('\n');
   return /(₦|NGN|naira|\b\d{1,3}(,\d{3})+\b|deadline|decided|agreed|action|asked|owe|paid|deposit)/i.test(notes);
 }
-function shouldSelfCheck({ mode, chunkSummaries, draft, env = process.env }) {
+function shouldSelfCheck({ mode, chunkSummaries, draft, count, density, env = process.env }) {
   const v = String((env && env.SUMMARY_SELF_CHECK) || '').trim();
   if (/^(0|false|no|off)$/i.test(v)) return false;
   if (!draft) return false;
   if (mode === 'full') return true;
-  return notesAreSubstantive(chunkSummaries) || lintSummary(draft).length > 0;
+  return notesAreSubstantive(chunkSummaries) || briefLint(draft, count, density).length > 0;
 }
-function verifyPrompt({ draft, chunkSummaries, mode, requesterName }) {
+function verifyPrompt({ draft, chunkSummaries, mode, requesterName, count, density }) {
   return (
     `You are verifying a draft ${mode} WhatsApp summary against the detailed notes it was written from. ` +
     `The requester is ${requesterName || 'the requester'}.\n\n` +
@@ -541,7 +616,15 @@ function verifyPrompt({ draft, chunkSummaries, mode, requesterName }) {
     `4. Vague filler or dangling pronouns (he/she/they/it with no named person) instead of who did what.\n` +
     `5. A question/mention with no who-asked-whom or no reply status where the notes give one.\n` +
     `6. Banter/Pidgin teasing reported as a serious fact or decision, or a serious point dismissed as banter.\n` +
-    `7. TL;DR does not say what needs the requester (or that nothing does).\n\n` +
+    `7. TL;DR does not say what needs the requester (or that nothing does).\n` +
+    `8. Money semantics invented: a total written as "each/per person" (or the reverse) without the notes saying so; deposit/contribution/balance renamed; recipient, deadline or paid/owed status wrong; named parts that do not add up to the stated total presented as if they do.\n` +
+    `9. Repetition (brief): the same fact/figure/outcome in more than two places, TL;DR longer than 2 lines/about 45 words, Decisions/actions restating Key topics, Still open recapping settled items.\n` +
+    `10. Negotiated figure with no compact progression (first → counter → final + reason), or a disagreement giving only one side / dropping a quantity one side named.\n` +
+    `11. Banter present in the notes but omitted entirely from a brief, expanded beyond one labelled line, or reported as fact; a voice-note point that lost its [voice note] source marker.\n` +
+    (mode === 'brief' && Number(count) > 0
+      ? `12. Length: this draft is ${wordCount(draft)} words; the ceiling is ${briefWordRange(Number(count), density)[1]} words (range ${briefWordRange(Number(count), density).join('-')}). If over the ceiling, the corrected summary MUST be within range — cut repeated facts first, then minor topics, keeping decisions, final figures, who-asked-whom and still-open items.\n`
+      : '') +
+    `\n` +
     `If the draft has NONE of these failures, reply with exactly: OK\n` +
     `If it has any, reply with the FULL corrected summary only — same format, same sections, same length limit — ` +
     `fixing every failure from the notes, inventing nothing. No explanation, no preamble.\n\n` +
@@ -557,14 +640,14 @@ function parseSelfCheckResult(result, draft) {
   if (/\*[^*]{2,60}\*/.test(t) && t.length > 80) return { text: t, revised: true };
   return { text: draft, revised: false };
 }
-async function selfCheck(config, { draft, chunkSummaries, mode, requesterName }) {
-  if (!shouldSelfCheck({ mode, chunkSummaries, draft })) return draft;
+async function selfCheck(config, { draft, chunkSummaries, mode, requesterName, count, density }) {
+  if (!shouldSelfCheck({ mode, chunkSummaries, draft, count, density })) return draft;
   try {
     const budget = mode === 'full' ? TOKEN_BUDGETS.verifyFull : TOKEN_BUDGETS.verifyBrief;
     const result = await callLLM(
       config,
       'You verify WhatsApp summaries against source notes. You reply OK or a corrected summary, nothing else.',
-      verifyPrompt({ draft, chunkSummaries, mode, requesterName }),
+      verifyPrompt({ draft, chunkSummaries, mode, requesterName, count, density }),
       budget
     );
     const parsed = parseSelfCheckResult(result, draft);
@@ -589,11 +672,11 @@ async function summarizeDetailed(messages, { config, requesterName, mentions, co
   let brief = null; let full = null;
   if (mode === 'brief' || cacheFull) {
     brief = await callLLM(config, BRIEF_SYSTEM, briefPrompt(base), TOKEN_BUDGETS.brief);
-    brief = await selfCheck(config, { draft: brief, chunkSummaries, mode: 'brief', requesterName });
+    brief = await selfCheck(config, { draft: brief, chunkSummaries, mode: 'brief', requesterName, count: messages.length, density: base.density });
   }
   if (mode === 'full' || cacheFull) {
     full = await callLLM(config, FINAL_SYSTEM, finalPrompt(base), TOKEN_BUDGETS.full);
-    full = await selfCheck(config, { draft: full, chunkSummaries, mode: 'full', requesterName });
+    full = await selfCheck(config, { draft: full, chunkSummaries, mode: 'full', requesterName, count: messages.length, density: base.density });
   }
   return { text: mode === 'full' ? full : brief, brief, full, mode };
 }
@@ -637,6 +720,8 @@ module.exports = {
   _buildChunkLines: buildChunkLines,
   _verifyPrompt: verifyPrompt,
   _lintSummary: lintSummary,
+  _briefLint: briefLint,
+  _wordCount: wordCount,
   _shouldSelfCheck: shouldSelfCheck,
   _parseSelfCheckResult: parseSelfCheckResult,
   _notesAreSubstantive: notesAreSubstantive,

@@ -21,8 +21,21 @@
 const fs = require('fs');
 const path = require('path');
 
+// Normalise surface forms so the checklist judges CONTENT, not
+// formatting: ₦10k / 10k / ₦10,000 / 10000 are the same figure.
+// (Live eval 23 Dec 2026 failed real content on "₦10k" alone.)
+// mustNot patterns run on the same normalised text, so stale-final
+// and vague-filler checks stay strict in every surface form.
+function normalizeForEval(text) {
+  return String(text || '')
+    .replace(/[  ]/g, ' ')
+    .replace(/₦/g, '')
+    .replace(/\b(\d+(?:\.\d+)?)k\b/gi, (m, n) => String(Math.round(parseFloat(n) * 1000)))
+    .replace(/(\d),(\d{3})\b/g, '$1$2');
+}
+
 function scoreSummary(text, checklist) {
-  const t = String(text || '');
+  const t = normalizeForEval(text);
   const passed = [];
   const failed = [];
   for (const item of checklist.must || []) {
@@ -55,4 +68,4 @@ if (require.main === module) {
   process.exit(r.failed.length ? 1 : 0);
 }
 
-module.exports = { scoreSummary };
+module.exports = { scoreSummary, normalizeForEval };

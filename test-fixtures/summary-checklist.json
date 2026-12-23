@@ -17,22 +17,25 @@
       },
       {
         "any": [
-          "20,?000[^.]*Tunde",
-          "20,?000[^.]*26 Dec"
+          "20,?000[^.]{0,100}(Tunde|26 Dec|payable to him|to him)",
+          "(deposit|payable)[^.]{0,100}20,?000",
+          "20,?000[^.]{0,100}26 Dec"
         ],
         "label": "deposit 20000 to Tunde before Fri 26 Dec"
       },
       {
         "any": [
-          "Ada[^.]*10,?000",
-          "10,?000[^.]*Ada"
+          "Ada[^.]{0,100}(paid|sent|received|confirmed)[^.]{0,60}10,?000",
+          "Ada[^.]{0,80}10,?000",
+          "10,?000[^.]{0,80}Ada"
         ],
         "label": "Ada paid 10000 confirmed"
       },
       {
         "any": [
-          "Bola[^.]*(owe|pay)[^.]*23 Dec",
-          "Bola[^.]*10,?000"
+          "Bola[^.]{0,100}(owe|owes|pay|pays)[^.]{0,80}23 Dec",
+          "Bola[^.]{0,80}10,?000",
+          "10,?000[^.]{0,80}Bola"
         ],
         "label": "Bola owes, pays 23 Dec"
       },
@@ -44,9 +47,9 @@
       },
       {
         "any": [
-          "diesel[^.]*(unresolved|not settled|never settle|unclear|confirm)",
-          "Chidi[^.]*diesel",
-          "Funmi[^.]*diesel"
+          "diesel[^.]{0,120}(unresolved|not settled|never settle|unclear|confirm|still open)",
+          "Chidi[^.]{0,100}diesel",
+          "Funmi[^.]{0,100}diesel"
         ],
         "label": "diesel disagreement unresolved Chidi vs Funmi"
       },
