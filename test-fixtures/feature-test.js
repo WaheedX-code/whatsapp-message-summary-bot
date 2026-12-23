@@ -640,6 +640,47 @@ check('eval third live summary: diesel passes, banter fails honestly, 13/14', ()
   assert.ok(settled.failed.includes('NOT: diesel presented as settled'));
 });
 
+
+check('eval fourth live summary: checker-only fixes, 14/14, banter detector variants', () => {
+  // Banter detector false negative live: en dash after bold label.
+  for (const line of [
+    '- **Banter** – Bola teased Chidi about United; Chidi retorted about Arsenal.',
+    '• Banter: Bola teased Chidi about United',
+    '- *Banter* — Bola teased Chidi about United',
+    '- Banter - Bola teased Chidi about United',
+  ]) assert.ok(summarize._hasBanterLine(line), line);
+  assert.ok(!summarize._hasBanterLine('- **Diesel** – still open'));
+  const checklists = JSON.parse(fs.readFileSync(path.join(__dirname, 'summary-checklist.json'), 'utf8'));
+  // Verbatim fourth live brief (23 Dec 2026): 192 words, human-rubric
+  // excellent; scored 12/14 only on checker brittleness (banking app /
+  // could not pay; "confirm whether diesel is included").
+  const live4 = [
+    '📋 *Brief summary* (export · 23 messages)', '',
+    '*TL;DR*',
+    'Ada asked Mubeen to borrow a canopy for Saturday 27 Dec. Generator hire settled at **₦50,000** (Saturday 27 Dec) with a **₦20,000** deposit due **Friday 26 Dec**.', '',
+    '*What happened*',
+    '- **Generator hire** – Tunde quoted ₦60,000; Bola pushed to ₦45,000; vendor countered ₦50,000 (final). Ada accepted ₦50,000 and asked Tunde to book.',
+    '- **Deposit** – ₦20,000 payable to Tunde by 26 Dec. Ada contributed ₦10,000 (confirmed); Bola will pay ₦10,000 on 23 Dec; Funmi could not pay yet because her banking app is down.',
+    '- **Diesel** – Chidi proposed buying 30 L diesel. Funmi reported the vendor says diesel is included, but this is unconfirmed. Chidi asked Tunde to verify; Tunde will ask the vendor tomorrow – still open.',
+    '- **Cable** – Emeka’s voice note confirmed the vendor will bring long cables; Ada thanked, issue resolved.',
+    '- **Canopy** – Ada requested a canopy from Mubeen; no reply recorded yet.',
+    '- **Banter** – Bola teased Chidi about United; Chidi retorted about Arsenal.', '',
+    '*Needs you / Still open*',
+    '- **Mubeen**: reply to Ada’s canopy request.',
+    '- **Tunde**: confirm whether diesel is included in the generator price.', '',
+    '_Type !more..._',
+  ].join('\n');
+  const r = scoreSummary(live4, checklists.adversarial);
+  assert.deepStrictEqual(r.failed, [], r.failed.join('; '));
+  assert.strictEqual(r.passed.length + '/' + r.total, '14/14');
+  assert.ok(r.words <= 200, 'words=' + r.words);
+  // Genuine settled claim still fails mustNot; whether-clause does not:
+  const settled = scoreSummary('Diesel is included in the price. Generator booked for Saturday.', checklists.adversarial);
+  assert.ok(settled.failed.includes('NOT: diesel presented as settled'));
+  const whether = scoreSummary('Tunde: confirm whether diesel is included in the generator price.', checklists.adversarial);
+  assert.ok(whether.passed.includes('NOT: diesel presented as settled'), whether.failed.join('; '));
+});
+
 // ---- Async: transcription queue (mocked) ----
 async function checkAsync(name, fn) {
   try { await fn(); passed++; console.log('PASS -', name); }

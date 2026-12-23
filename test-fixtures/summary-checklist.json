@@ -42,8 +42,8 @@
       },
       {
         "any": [
-          "Funmi[^.]{0,120}(bank app|pending|unpaid|not paid|never pay|has not paid|haven't paid|unable to pay)",
-          "(bank app|pending|unpaid)[^.]{0,80}Funmi"
+          "Funmi[^.]{0,120}(banking app|bank app|could not pay|couldn't pay|couldnt pay|can not pay|can't pay|cannot pay|pending|unpaid|not paid|never pay|has not paid|haven't paid|unable to pay)",
+          "(banking app|bank app|pending|unpaid)[^.]{0,80}Funmi"
         ],
         "label": "Funmi not paid, bank app"
       },
@@ -81,7 +81,7 @@
       },
       {
         "label": "diesel presented as settled",
-        "pattern": "diesel (is|was) (included|settled|confirmed)(?![\\s\\S]{0,120}(unresolved|unconfirmed|not yet confirmed|still open|verify|confirm|claims|claimed))"
+        "pattern": "(?<!confirm whether )(?<!whether )(?<!if )(?<!says )(?<!claims )(?<!said )diesel (is|was) (included|settled|confirmed)(?![\\s\\S]{0,120}(unresolved|unconfirmed|not yet confirmed|still open|verify|confirm|claims|claimed|whether))"
       },
       {
         "label": "vague filler",

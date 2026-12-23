@@ -660,7 +660,10 @@ function notesIndicateBanter(chunkSummaries) {
   return /\b(banter|teased|teasing)\b/i.test(notes);
 }
 function hasBanterLine(text) {
-  return /(^|\n)\s*[-•*]?\s*\**banter\**\s*[:—-]/i.test(String(text || ''));
+  // Bold/dash variants seen live: "- **Banter** – Bola teased..." (en dash),
+  // "• Banter: ...", "*Banter* — ...". The en dash was the false negative
+  // that logged hasBanter=false on a summary containing the banter line.
+  return /(^|\n)\s*[-•*]?\s*\*{0,2}\s*banter\s*\*{0,2}\s*[:\u2010-\u2015-]/i.test(String(text || ''));
 }
 function banterMissing(text, chunkSummaries) {
   return notesIndicateBanter(chunkSummaries) && !hasBanterLine(text);
