@@ -1,9 +1,10 @@
 # WhatsApp Group Summary Bot
 
 A bot that sits in a WhatsApp group and, when asked, summarizes everything you
-missed — Slack catch-up style. It stores every group message and turns them
-into a short summary: TL;DR, main topics, decisions, action items, unanswered
-questions, mentions of you, and key contributors.
+missed. Brief by default — one phone screen that still says who said what and
+who mentioned whom — with a comprehensive full version on demand, plus group
+memory (`!recall`), open-loop tracking, money/deadline extraction, personal
+catch-up (`!forme`), vibe highlights, voice summaries and polls.
 
 It handles thousands of messages by summarizing them in chunks and then
 combining those into one summary, instead of sending the whole history to the
@@ -99,7 +100,8 @@ To catch up on the thousands of messages from before the bot joined:
 1. On your phone, open the group > group name > **Export chat** (without
    media, to keep the file small) and send the `.txt` file to your PC.
 2. Run: `node scripts/summarize-export.js <export.txt> [your-name]`
-   (your name fills in the "Mentions of you" section).
+   (your name fills in the "Mentions of you" section). Exports default to
+   the comprehensive **full** summary; add `--brief` for the one-screen version.
 3. It prints the same Slack-style summary and saves it next to the export
    as `<name>-summary.txt`.
 4. Add `--check` to only parse the file and report how many messages it
@@ -114,43 +116,87 @@ Anyone in the group can type these commands:
 
 | Command | What it does |
 |---|---|
-| `!summary` | Catch up on everything since the last summary (or the last 24h the first time) |
-| `!summary 200` | Summarize the last 200 messages |
-| `!digest` | Same as `!summary`, for the daily digest |
+| `!summary` / `!summary 100` | **Brief** catch-up, one phone screen: TL;DR, key topics (who + outcome), decisions/actions, mentions of you, still open |
+| `!summary full` / `!summary 200 full` | Comprehensive summary (timeline, topics in detail, who mentioned whom, numbers, banter, still unclear), sent to **your DM** by default so the group is not spammed |
+| `!more` | Full detail from the last summary's cache — no new AI call. If only a brief was generated it says so and points to `!summary full` (set `SUMMARY_CACHE_FULL=1` to cache both every time, at one extra AI call per summary) |
+| `!forme` | Your personal catch-up since you last spoke: who needs you, exact asks, your actions |
+| `!actions` / `!mentions` / `!decisions` | That section of the last summary, from cache, no AI call |
+| `!loops` / `!done <id>` / `!nudge` | Open actions/questions tracked from summaries; close one; manual gentle reminder (no scheduled nudging unless `OPEN_LOOP_NUDGE_HOURS` is set) |
+| `!recall <word>` / `!who <word>` | Search stored messages: exact attributed quotes, or grouped by person. No AI call |
+| `!money` | Money amounts in the last 500 messages, with cautious paid/owed totals. Extracted by pattern matching — **not accounting**, always check |
+| `!deadlines` | Dates/deadlines mentioned in the last 500 messages, attributed. Extracted — confirm in the original messages |
+| `!vibe [n]` | Quote of the day, funniest exchange, member spotlight (banter labelled as banter) |
+| `!voice [n]` / `!voice 100 female` | Brief summary as a **Nigerian voice note** (free edge-tts, Abeo by default, Ezinne with `female`); brief text with a plain reason if voice generation fails |
+| `!poll Question \| Option 1 \| Option 2` | Start a WhatsApp poll (2-12 options; text fallback if poll sending fails) |
+| `!digest` | Brief daily-digest summary |
 | `!help` | Show the commands |
 
-Example — someone types `!summary` after a busy day:
+Brief length follows substance, not just message count: roughly 120-200 words
+under 50 messages, 180-280 for 50-200, 280-450 for 200-1,000, max 600 above
+that. Summarising should never mean reading another long message.
 
+### Voice setup (`!voice`, free Nigerian voice by default)
+
+`!voice` reads the brief summary aloud as a WhatsApp voice note using
+**edge-tts** — free, no API key, Nigerian English voices: **Abeo**
+(`en-NG-AbeoNeural`, male, default) and **Ezinne** (`en-NG-EzinneNeural`,
+female, via `!voice female`). It only needs the `edge-tts` tool installed
+on the machine running the bot.
+
+On Ubuntu 24.04 (e.g. the Oracle server), Python is externally managed, so
+install with pipx:
+
+```bash
+sudo apt update && sudo apt install -y pipx
+pipx install edge-tts
 ```
-📋 *Catch-up summary* (since last summary · 342 messages)
-*TL;DR*
-The group agreed to move the outreach to Saturday. Chidi is bringing the
-sound system, and the venue fee is still unpaid — Ada is chasing it.
 
-*Main topics*
-• Outreach date and venue
-• Transport for the food items
+pipx puts the binary in `~/.local/bin`. If the bot (e.g. under PM2) cannot
+find it on `PATH`, point `.env` at it directly:
+`EDGE_TTS_CMD=$HOME/.local/bin/edge-tts` — write the real home path, e.g.
+`EDGE_TTS_CMD=/home/ubuntu/.local/bin/edge-tts`.
 
-*Decisions made*
-• Outreach moved from Friday to Saturday
+Alternative without pipx, a venv:
 
-*Action items*
-• Ada — confirm the venue fee is paid
-• Chidi — bring the sound system on Saturday
-
-*Unanswered questions*
-• Who is driving the food items to the venue?
-
-*Mentions of you*
-• Ada asked if you can bring the extra chairs
-
-*Key contributors*
-• Ada (96 messages), Chidi (74 messages), Emeka (51 messages)
+```bash
+python3 -m venv ~/.edge-tts-venv
+~/.edge-tts-venv/bin/pip install edge-tts
+# then in .env: EDGE_TTS_CMD=/home/ubuntu/.edge-tts-venv/bin/edge-tts
 ```
+
+Test it on the server before trying in the group:
+
+```bash
+edge-tts --voice en-NG-AbeoNeural --text "How far, four gang" --write-media /tmp/test.mp3 && ls -l /tmp/test.mp3
+```
+
+A non-empty MP3 means voice will work; then restart the bot
+(`pm2 restart summary-bot`) and try `!voice 100` in the group.
+
+Env vars: `TTS_PROVIDER=edge` (default) or `api`; `EDGE_TTS_VOICE` to
+change the default edge voice; `EDGE_TTS_CMD` for a non-`PATH` binary.
+The old API path still exists as backup: set `TTS_API_KEY`, `TTS_BASE_URL`,
+`TTS_MODEL`, `TTS_VOICE` to any OpenAI-compatible `/audio/speech` provider
+and it is tried automatically if edge-tts fails (or always, with
+`TTS_PROVIDER=api`).
+
+Honest caveat: edge-tts uses Microsoft Edge's speech service through an
+unofficial route, so it can occasionally be refused or rate-limited. When
+that happens (or edge-tts is not installed yet) `!voice` says why and
+replies with the brief in text — it never fakes audio.
+
+### Privacy notes
+
+- Search/recall/money/deadlines only use messages the bot stored since it
+  joined (plus history shared when it was added).
+- Full summaries are DM'd only to the person who asked, only when asked.
+  Set `SUMMARY_FULL_TO_DM=0` to post them in the group instead.
+- Open loops are parsed from summary action/question sections and stored
+  in the same local SQLite database; anyone in the group can `!done` one.
 
 ### Daily digest (optional)
 
-Set `DIGEST_TIME=08:00` in `.env` and the bot posts one summary per group
+Set `DIGEST_TIME=08:00` in `.env` and the bot posts one **brief** summary per group
 each morning at 8am, but only for groups with new messages since the last
 summary. Leave it empty and the digest stays off.
 
@@ -192,19 +238,25 @@ unofficial clients, and there is no warning beforehand.
 That is why the bot must run on a **second number, never your main number**:
 if the bot number is banned, you lose the bot, not your personal WhatsApp.
 To reduce the risk, the bot stays quiet — it only replies when someone types
-a command, or once a day if you turn the digest on. It never spams, never
-messages people directly, and never joins groups you did not add it to.
+a command, or once a day if you turn the digest on. The only direct messages
+it sends are full summaries to the person who explicitly asked for one. It
+never spams and never joins groups you did not add it to.
 
 ## How it works (for tweaking)
 
 - `src/index.js` — connects to WhatsApp, stores incoming group messages,
   runs the digest schedule.
-- `src/store.js` — SQLite storage using Node's built-in SQLite
-  (`messages` table + per-group "last summarized" marker). No native
-  dependency, so `npm install` never needs a compiler.
-- `src/summarize.js` — chunks the messages, summarizes each chunk with the
-  LLM, then combines them into the final Slack-style summary.
-- `src/commands.js` — `!summary`, `!summary <n>`, `!digest`, `!help`.
+- `src/store.js` — SQLite storage using Node's built-in SQLite (`messages`,
+  per-group "last summarized" marker, `summary_cache`, `open_loops`; new
+  tables are created with `IF NOT EXISTS`, so existing databases upgrade
+  in place). No native dependency, so `npm install` never needs a compiler.
+- `src/summarize.js` — detailed chunk notes, then a brief, full, `!forme`
+  or `!vibe` final summary from the same notes.
+- `src/features.js` — pure extractors: summary sections, open loops,
+  money, deadlines, poll parsing, recall escaping. Unit-tested.
+- `src/commands.js` — all `!` commands (see table above).
+- `test-fixtures/feature-test.js` / `mock-test.js` — mock-LLM tests, no
+  network or real keys: `node test-fixtures/feature-test.js`.
 
 To change the summary format, edit the prompt in `src/summarize.js`. To
 change the model or chunk size, edit `.env` (`OPENAI_MODEL`) or

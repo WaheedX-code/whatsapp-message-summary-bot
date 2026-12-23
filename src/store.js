@@ -28,6 +28,32 @@ class Store {
         last_summary_ts INTEGER DEFAULT 0,
         last_summary_at INTEGER DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS summary_cache (
+        group_jid TEXT PRIMARY KEY,
+        brief TEXT,
+        full TEXT,
+        mode TEXT,
+        label TEXT,
+        message_count INTEGER DEFAULT 0,
+        requester_name TEXT,
+        requester_jid TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS open_loops (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_jid TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        owner_name TEXT DEFAULT '',
+        text TEXT NOT NULL,
+        status TEXT DEFAULT 'open',
+        created_at INTEGER NOT NULL,
+        closed_at INTEGER,
+        closed_by TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_open_loops_dedupe
+        ON open_loops(group_jid, kind, lower(text));
+      CREATE INDEX IF NOT EXISTS idx_open_loops_group_status
+        ON open_loops(group_jid, status, created_at);
     `);
 
     this.insertMsg = this.db.prepare(`
@@ -133,6 +159,74 @@ class Store {
 
   markSummarized(groupJid, upToTs) {
     this.setState.run(groupJid, upToTs, Date.now());
+  }
+
+  // ---- Summary cache (one latest summary per group) ----
+  saveSummaryCache(groupJid, { brief, full, mode, label, messageCount, requesterName, requesterJid }) {
+    // Keep a previously cached full text if this run only made a brief
+    // for the same message window; a new brief replaces brief+meta.
+    const prev = this.getSummaryCache(groupJid);
+    this.db.prepare(`
+      INSERT INTO summary_cache (group_jid, brief, full, mode, label, message_count, requester_name, requester_jid, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(group_jid) DO UPDATE SET
+        brief = excluded.brief, full = excluded.full, mode = excluded.mode,
+        label = excluded.label, message_count = excluded.message_count,
+        requester_name = excluded.requester_name,
+        requester_jid = excluded.requester_jid, created_at = excluded.created_at
+    `).run(groupJid, brief || (prev && prev.brief) || null,
+      full || (mode === 'brief' && prev && prev.label === label ? prev.full : null),
+      mode, label, messageCount || 0, requesterName || '', requesterJid || '', Date.now());
+  }
+
+  getSummaryCache(groupJid) {
+    return this.db.prepare('SELECT * FROM summary_cache WHERE group_jid = ?').get(groupJid) || null;
+  }
+
+  // ---- Open loops ----
+  addOpenLoops(groupJid, loops) {
+    const stmt = this.db.prepare(`
+      INSERT OR IGNORE INTO open_loops (group_jid, kind, owner_name, text, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    let added = 0;
+    for (const l of loops) {
+      const info = stmt.run(groupJid, l.kind, l.ownerName || '', l.text, Date.now());
+      added += info.changes;
+    }
+    return added;
+  }
+
+  listOpenLoops(groupJid, limit = 30) {
+    return this.db.prepare(`
+      SELECT * FROM open_loops WHERE group_jid = ? AND status = 'open'
+      ORDER BY created_at ASC LIMIT ?
+    `).all(groupJid, limit);
+  }
+
+  closeOpenLoop(groupJid, id, closedBy) {
+    const info = this.db.prepare(`
+      UPDATE open_loops SET status = 'done', closed_at = ?, closed_by = ?
+      WHERE group_jid = ? AND id = ? AND status = 'open'
+    `).run(Date.now(), closedBy || '', groupJid, id);
+    return info.changes > 0;
+  }
+
+  // ---- Recall search (keyword already LIKE-escaped by caller) ----
+  searchMessages(groupJid, escapedKeyword, limit = 20) {
+    const rows = this.db.prepare(`
+      SELECT * FROM messages
+      WHERE group_jid = ? AND lower(text) LIKE '%' || lower(?) || '%' ESCAPE '\\'
+      ORDER BY timestamp DESC LIMIT ?
+    `).all(groupJid, escapedKeyword, limit);
+    return rows.reverse();
+  }
+
+  getLastSenderMessageTs(groupJid, senderJid) {
+    const row = this.db.prepare(`
+      SELECT MAX(timestamp) AS ts FROM messages WHERE group_jid = ? AND sender_jid = ?
+    `).get(groupJid, senderJid);
+    return row && row.ts ? row.ts : 0;
   }
 }
 

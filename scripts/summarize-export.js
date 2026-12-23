@@ -11,8 +11,10 @@
 // (without media, to keep the file small) > send the .txt file to your PC.
 //
 // Usage:
-//   node scripts/summarize-export.js <export.txt> [your-name] [--check]
+//   node scripts/summarize-export.js <export.txt> [your-name] [--check] [--brief]
 //   --check  only parses the file and reports counts, no AI call.
+//   --brief  one-screen brief summary. Default is the comprehensive
+//            full summary, since an export is usually a big catch-up.
 //   your-name (optional) fills in the "Mentions of you" section.
 //
 // Reads the Groq/OpenAI key from .env, same as the bot (OPENAI_API_KEY,
@@ -96,12 +98,13 @@ function parseExport(text) {
 }
 
 function main() {
-  const args = process.argv.slice(2).filter((a) => a !== '--check');
+  const args = process.argv.slice(2).filter((a) => a !== '--check' && a !== '--brief');
   const checkOnly = process.argv.includes('--check');
+  const mode = process.argv.includes('--brief') ? 'brief' : 'full';
   const file = args[0];
   const yourName = args[1] || '';
   if (!file) {
-    console.error('Usage: node scripts/summarize-export.js <export.txt> [your-name] [--check]');
+    console.error('Usage: node scripts/summarize-export.js <export.txt> [your-name] [--check] [--brief]');
     process.exit(1);
   }
   const filePath = path.resolve(file);
@@ -141,13 +144,14 @@ function main() {
     .slice(0, 5)
     .map(([sender_name, count]) => ({ sender_name, count }));
 
-  console.log(`Summarizing ${messages.length} messages with ${config.model}…`);
+  console.log(`Summarizing ${messages.length} messages (${mode}) with ${config.model}…`);
   summarizeMessages(messages, {
     config,
     requesterName: yourName,
     mentions,
     contributors,
     label: `export · ${messages.length} messages`,
+    mode,
   }).then((summary) => {
     if (!summary) {
       console.error('Could not build a summary from those messages.');

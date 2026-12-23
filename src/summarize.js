@@ -193,6 +193,74 @@ function lengthGuidance(count) {
   return 'Aim for roughly 1,800-2,500 words if the content needs it. Do not compress thousands of messages into a short list of topic names.';
 }
 
+// Brief mode: one phone screen. Length follows substance, not count —
+// 100 messages that are mostly banter must produce a shorter brief than
+// 100 messages full of decisions. Hard caps below are the whole point:
+// summarising must not mean reading another long message.
+function briefLengthGuidance(count) {
+  if (count < 50) return 'HARD LIMIT: 120-200 words total. One short phone screen.';
+  if (count < 200) return 'HARD LIMIT: 180-280 words total. One phone screen — if most messages were banter/greetings, come in under this.';
+  if (count < 1000) return 'HARD LIMIT: 280-450 words total.';
+  return 'HARD LIMIT: 600 words total, even for thousands of messages.';
+}
+
+const BRIEF_SYSTEM =
+  'You write BRIEF catch-up summaries of WhatsApp group chats: one phone ' +
+  'screen that still stands on its own — who said what, who mentioned ' +
+  'whom, what was decided, what is still open. Short, but never vague: ' +
+  'cut whole minor topics before you cut the who/what/outcome from a ' +
+  'topic you keep.\n\n' + SPECIFICITY_RULES;
+
+function briefPrompt({ chunkSummaries, mentions, label, count, truncated, requesterName }) {
+  const mentionLines = mentions.length > 0 ? mentions.map(formatMessageLine).join('\n') : 'None.';
+  return (
+    `Write ONE brief catch-up summary of a WhatsApp group chat (${label}, ${count} messages) from the detailed notes below. ` +
+    `The person who asked is ${requesterName || 'the requester'}.\n\n${briefLengthGuidance(count)}\n\n` +
+    `Detailed notes:\n${chunkSummaries.join('\n---\n')}\n\n` +
+    `Messages that mention the requester:\n${mentionLines}\n\n` +
+    `Use EXACTLY these sections, in this order, WhatsApp formatting only (*bold* headings, • bullets). ` +
+    `No timeline, no banter section, no contributor list, no numbers section — inline a number/date only when it is decision-critical. ` +
+    `If a section has nothing, write "None stated in these messages." on one line.\n\n` +
+    `📋 *Brief summary* (${label} · ${count} messages${truncated ? ' · most recent ' + MAX_MESSAGES_PER_SUMMARY : ''})\n\n` +
+    `*TL;DR*\n3-4 concrete lines, each naming who and what/outcome.\n\n` +
+    `*Key topics*\n• Max 5 bullets. Each: Topic — who raised it, key position(s) by name, outcome (decided/dropped/still open).\n\n` +
+    `*Decisions/actions*\n• Decision, or "Name — exact task, deadline if stated".\n\n` +
+    `*Mentions of you*\n• Who mentioned/asked/assigned ${requesterName || 'you'}, exact ask, reply still needed or not.\n\n` +
+    `*Still open*\n• Unanswered questions and unresolved items, who is waiting on whom.\n\n` +
+    `End with exactly this line: _Type !more for detail, !summary full for the comprehensive version._`
+  );
+}
+
+function formePrompt({ chunkSummaries, mentions, label, count, requesterName }) {
+  const mentionLines = mentions.length > 0 ? mentions.map(formatMessageLine).join('\n') : 'None.';
+  return (
+    `Write a PERSONAL catch-up for ${requesterName || 'the requester'} from a WhatsApp group chat (${label}, ${count} messages since they last spoke). ` +
+    `HARD LIMIT: 220 words. WhatsApp formatting only.\n\nDetailed notes:\n${chunkSummaries.join('\n---\n')}\n\n` +
+    `Messages mentioning the requester:\n${mentionLines}\n\n` +
+    `Format exactly:\n📋 *For you* (${label})\n\n*TL;DR*\nMax 3 lines: what the group mainly did, who + outcome.\n\n` +
+    `*Who needs you*\n• Sender → ${requesterName || 'you'}: exact ask/question/assignment, context in a few words, "reply still needed" or what settled it. ` +
+    `If nobody mentioned them, write "None stated in these messages — nobody mentioned you." and stop after TL;DR plus this line.\n\n` +
+    `*Your actions*\n• Only tasks assigned to ${requesterName || 'you'}, deadline if stated, else "None stated in these messages."`
+  );
+}
+
+const VIBE_SYSTEM =
+  'You write short, fun vibe highlights from a WhatsApp friends group. ' +
+  'Banter is labelled banter, never reported as fact or decision. ' +
+  'Attribute every quote to its named sender. Never invent a quote.';
+
+function vibePrompt(messages, label) {
+  const lines = messages.map(formatMessageLine).join('\n').slice(-24000);
+  return (
+    `Vibe highlights from this WhatsApp group chat (${label}). HARD LIMIT: 180 words. WhatsApp formatting only.\n\n` +
+    `Format exactly:\n🎉 *Vibe check* (${label})\n\n*Vibe in one line*\nOne line.\n\n` +
+    `*Quote of the day*\n• Name: "exact short quote" — one line of context.\n\n` +
+    `*Funniest exchange*\n• Who said what to whom, in 2-3 lines, labelled banter.\n\n` +
+    `*Member spotlight*\n• Name — what they did/said that stood out, factual.\n\n` +
+    `If there was no banter, say so plainly instead of inventing fun.\n\nMessages:\n${lines}`
+  );
+}
+
 function finalPrompt({ chunkSummaries, mentions, contributors, label, count, truncated, requesterName }) {
   const mentionLines = mentions.length > 0
     ? mentions.map(formatMessageLine).join('\n')
@@ -251,41 +319,67 @@ function finalPrompt({ chunkSummaries, mentions, contributors, label, count, tru
   );
 }
 
-// messages: rows from the store, oldest first.
-// Returns the finished summary text.
-async function summarizeMessages(messages, { config, requesterName, mentions, contributors, label }) {
-  if (messages.length === 0) return null;
-  const truncated = messages.length >= MAX_MESSAGES_PER_SUMMARY;
-
-  // Map: extract detailed notes from each chunk on its own.
-  const chunks = chunkMessages(messages);
+async function extractChunkNotes(messages, config) {
   const chunkSummaries = [];
-  for (const chunk of chunks) {
-    const lines = chunk.map(formatMessageLine);
-    const notes = await callLLM(config, CHUNK_SYSTEM, chunkPrompt(lines), 3500);
+  for (const chunk of chunkMessages(messages)) {
+    const notes = await callLLM(config, CHUNK_SYSTEM, chunkPrompt(chunk.map(formatMessageLine)), 3500);
     if (notes) chunkSummaries.push(notes);
   }
+  return chunkSummaries;
+}
 
-  // Reduce: combine the detailed notes into one comprehensive summary.
-  // A single chunk still goes through the final format so the output
-  // shape is identical whether there were 20 messages or 2,000.
-  return callLLM(config, FINAL_SYSTEM, finalPrompt({
-    chunkSummaries,
-    mentions,
-    contributors,
-    label,
-    count: messages.length,
-    truncated,
-    requesterName,
-  }), 6000);
+// Returns { text, brief, full, mode }. Chunk notes are extracted once;
+// brief and full are separate final calls from the same notes.
+// cacheFull=true generates both (extra LLM call, off by default via
+// SUMMARY_CACHE_FULL in commands) so !more can serve full from cache.
+async function summarizeDetailed(messages, { config, requesterName, mentions, contributors, label, mode = 'brief', cacheFull = false }) {
+  if (messages.length === 0) return null;
+  const truncated = messages.length >= MAX_MESSAGES_PER_SUMMARY;
+  const chunkSummaries = await extractChunkNotes(messages, config);
+  const base = { chunkSummaries, mentions, contributors, label, count: messages.length, truncated, requesterName };
+  let brief = null; let full = null;
+  if (mode === 'brief' || cacheFull) {
+    brief = await callLLM(config, BRIEF_SYSTEM, briefPrompt(base), 1200);
+  }
+  if (mode === 'full' || cacheFull) {
+    full = await callLLM(config, FINAL_SYSTEM, finalPrompt(base), 6000);
+  }
+  return { text: mode === 'full' ? full : brief, brief, full, mode };
+}
+
+// messages: rows from the store, oldest first. Returns summary text.
+// Default mode is brief (live bot); export script passes mode:'full'.
+async function summarizeMessages(messages, opts) {
+  const r = await summarizeDetailed(messages, opts);
+  return r ? r.text : null;
+}
+
+async function summarizeForme(messages, { config, requesterName, mentions, label }) {
+  if (messages.length === 0) return null;
+  const chunkSummaries = await extractChunkNotes(messages, config);
+  return callLLM(config, BRIEF_SYSTEM, formePrompt({
+    chunkSummaries, mentions, label, count: messages.length, requesterName,
+  }), 900);
+}
+
+async function summarizeVibe(messages, { config, label }) {
+  if (messages.length === 0) return null;
+  return callLLM(config, VIBE_SYSTEM, vibePrompt(messages, label), 700);
 }
 
 module.exports = {
   summarizeMessages,
+  summarizeDetailed,
+  summarizeForme,
+  summarizeVibe,
   MAX_MESSAGES_PER_SUMMARY,
   // Exported for tests / prompt inspection; not used by the bot at runtime.
   _chunkPrompt: chunkPrompt,
   _finalPrompt: finalPrompt,
+  _briefPrompt: briefPrompt,
+  _formePrompt: formePrompt,
+  _vibePrompt: vibePrompt,
+  _briefLengthGuidance: briefLengthGuidance,
   _formatMessageLine: formatMessageLine,
   _chunkMessages: chunkMessages,
 };
