@@ -189,14 +189,18 @@ async function runVibe(ctx, arg) {
 // instead; if edge fails and TTS_API_KEY is set, the API is tried as
 // backup. Last resort is always the brief in text — never fake audio.
 
-function execFileAsync(cmd, args, timeoutMs = 60000) {
+function execFileCapture(cmd, args, timeoutMs = 60000) {
   return new Promise((resolve, reject) => {
     // execFile without a shell: the summary text is one argv entry,
     // so nothing in it can be interpreted as a command.
     execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) { err.stderr = String(stderr || ''); reject(err); } else resolve(stdout);
+      if (err) { err.stderr = String(stderr || ''); reject(err); }
+      else resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
     });
   });
+}
+async function execFileAsync(cmd, args, timeoutMs = 60000) {
+  return (await execFileCapture(cmd, args, timeoutMs)).stdout;
 }
 
 async function generateEdgeAudio(speechText, voice) {
@@ -253,6 +257,56 @@ async function generateApiAudio(speechText) {
   return audio;
 }
 
+// WhatsApp voice notes are OGG/Opus; MP3 with ptt:true will not
+// download/play on mobile. Convert generated MP3 with ffmpeg
+// (execFile, no shell) before sending as a voice note.
+async function convertMp3ToOggOpus(mp3Buffer) {
+  const id = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const inFile = path.join(os.tmpdir(), `summary-bot-voice-${id}.mp3`);
+  const outFile = path.join(os.tmpdir(), `summary-bot-voice-${id}.ogg`);
+  const cmd = (process.env.FFMPEG_CMD || '').trim() || 'ffmpeg';
+  try {
+    await fs.promises.writeFile(inFile, mp3Buffer);
+    let stderr;
+    try {
+      ({ stderr } = await execFileCapture(cmd, features.buildFfmpegArgs(inFile, outFile)));
+    } catch (err) {
+      if (err.code === 'ENOENT') {
+        throw new Error('ffmpeg is not installed on the server yet (sudo apt install -y ffmpeg)');
+      }
+      const detail = (err.stderr || err.message || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+      throw new Error(`ffmpeg conversion failed${detail ? ': ' + detail.slice(0, 160) : ''}`);
+    }
+    const audio = await fs.promises.readFile(outFile);
+    if (!audio.length || !features.isOggBuffer(audio)) {
+      throw new Error('ffmpeg produced no valid OGG/Opus audio');
+    }
+    return { audio, seconds: features.parseFfmpegDuration(stderr) };
+  } finally {
+    fs.promises.unlink(inFile).catch(() => {});
+    fs.promises.unlink(outFile).catch(() => {});
+  }
+}
+
+// Shared by the edge and API paths: OGG/Opus voice note when ffmpeg
+// conversion works; otherwise the original MP3 as a regular playable
+// audio file (ptt:false) — never MP3 marked as a voice note again.
+async function sendVoiceAudio(ctx, mp3Buffer) {
+  try {
+    const { audio, seconds } = await convertMp3ToOggOpus(mp3Buffer);
+    const delivery = features.chooseAudioDelivery(true);
+    const message = { audio, mimetype: delivery.mimetype, ptt: delivery.ptt };
+    if (seconds) message.seconds = seconds;
+    await send(ctx, ctx.groupJid, message);
+  } catch (err) {
+    console.error(`Voice note conversion failed: ${err.message}. ` +
+      'Sending MP3 as regular audio instead. Install ffmpeg on the server ' +
+      '(sudo apt install -y ffmpeg) for proper WhatsApp voice notes.');
+    const delivery = features.chooseAudioDelivery(false);
+    await send(ctx, ctx.groupJid, { audio: mp3Buffer, mimetype: delivery.mimetype, ptt: delivery.ptt });
+  }
+}
+
 async function runVoice(ctx, arg) {
   const parsed = features.parseVoiceArg(arg, MAX_MESSAGES_PER_SUMMARY);
   if (parsed.error) { await sendText(ctx, parsed.error); return; }
@@ -286,7 +340,7 @@ async function runVoice(ctx, arg) {
   const trySend = async (generate, label) => {
     try {
       const audio = await generate();
-      await send(ctx, ctx.groupJid, { audio, mimetype: 'audio/mpeg', ptt: true });
+      await sendVoiceAudio(ctx, audio);
       return true;
     } catch (err) {
       console.error(`${label} voice failed:`, err.message);

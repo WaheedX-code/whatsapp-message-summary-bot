@@ -143,8 +143,22 @@ that. Summarising should never mean reading another long message.
 female, via `!voice female`). It only needs the `edge-tts` tool installed
 on the machine running the bot.
 
+WhatsApp voice notes are **OGG/Opus**, while edge-tts (and most TTS APIs)
+produce MP3 — an MP3 sent as a voice note will not download/play on
+mobile. So the bot converts the generated MP3 to OGG/Opus with **ffmpeg**
+before sending. Install both tools on the server:
+
+```bash
+sudo apt update && sudo apt install -y ffmpeg
+```
+
+If ffmpeg is missing or conversion fails, the bot sends the MP3 as a
+regular playable audio file instead of a broken voice note, and logs a
+warning telling you to install ffmpeg. Set `FFMPEG_CMD` in `.env` if
+ffmpeg is not on the bot's `PATH`.
+
 On Ubuntu 24.04 (e.g. the Oracle server), Python is externally managed, so
-install with pipx:
+install edge-tts with pipx:
 
 ```bash
 sudo apt update && sudo apt install -y pipx
@@ -170,11 +184,14 @@ Test it on the server before trying in the group:
 edge-tts --voice en-NG-AbeoNeural --text "How far, four gang" --write-media /tmp/test.mp3 && ls -l /tmp/test.mp3
 ```
 
-A non-empty MP3 means voice will work; then restart the bot
-(`pm2 restart summary-bot`) and try `!voice 100` in the group.
+A non-empty MP3 means voice generation works. Also confirm ffmpeg is
+present (`ffmpeg -version`) so the MP3 can be converted to a real
+OGG/Opus WhatsApp voice note; then restart the bot
+(`pm2 restart summary-bot`) and try `!voice 50` in the group.
 
 Env vars: `TTS_PROVIDER=edge` (default) or `api`; `EDGE_TTS_VOICE` to
-change the default edge voice; `EDGE_TTS_CMD` for a non-`PATH` binary.
+change the default edge voice; `EDGE_TTS_CMD` for a non-`PATH` binary;
+`FFMPEG_CMD` for a non-`PATH` ffmpeg.
 The old API path still exists as backup: set `TTS_API_KEY`, `TTS_BASE_URL`,
 `TTS_MODEL`, `TTS_VOICE` to any OpenAI-compatible `/audio/speech` provider
 and it is tried automatically if edge-tts fails (or always, with

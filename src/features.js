@@ -186,6 +186,35 @@ function isMp3Buffer(buf) {
   return buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0; // MPEG frame sync
 }
 
+// WhatsApp voice notes are OGG/Opus. An MP3 sent with ptt:true shows
+// as a voice note that will not download/play on mobile, so generated
+// MP3 audio is converted with ffmpeg before sending (commands.js).
+function isOggBuffer(buf) {
+  return !!buf && buf.length >= 4 &&
+    buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53; // "OggS"
+}
+
+function buildFfmpegArgs(input, output) {
+  return ['-y', '-i', input, '-vn', '-c:a', 'libopus', '-b:a', '32k', '-ar', '48000', '-ac', '1', output];
+}
+
+// ptt:true (voice note) is only ever used for converted OGG/Opus.
+// Unconverted MP3 goes as a regular, playable audio file instead.
+function chooseAudioDelivery(convertedOk) {
+  return convertedOk
+    ? { format: 'ogg', mimetype: 'audio/ogg; codecs=opus', ptt: true }
+    : { format: 'mp3', mimetype: 'audio/mpeg', ptt: false };
+}
+
+// Duration (whole seconds) from ffmpeg's stderr "Duration: HH:MM:SS.xx"
+// line, or null when absent — never invent a duration.
+function parseFfmpegDuration(stderr) {
+  const m = String(stderr || '').match(/Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/);
+  if (!m) return null;
+  const seconds = Math.round(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]));
+  return seconds > 0 ? seconds : null;
+}
+
 // Turn a written brief into speakable text: no markdown, emojis or
 // bullet markers read aloud, naira amounts spoken as "naira", lines
 // become sentences. Names/numbers are otherwise left alone.
@@ -233,4 +262,5 @@ module.exports = {
   formatDate, senderName, parseSections, getSection, bullets, parseOpenLoops,
   escapeLike, parsePoll, extractMoney, extractDeadlines, selectFormeMessages, formatQuote,
   EDGE_VOICES, parseVoiceArg, selectTtsProvider, isMp3Buffer, cleanSpeechText,
+  isOggBuffer, buildFfmpegArgs, chooseAudioDelivery, parseFfmpegDuration,
 };

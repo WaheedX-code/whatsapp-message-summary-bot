@@ -197,5 +197,28 @@ check('isMp3Buffer ID3 / frame sync / junk', () => {
   assert.ok(!features.isMp3Buffer(Buffer.alloc(0)));
   assert.ok(!features.isMp3Buffer(null));
 });
+check('buildFfmpegArgs converts mp3 to ogg/opus voice-note format', () => {
+  assert.deepStrictEqual(features.buildFfmpegArgs('/tmp/in.mp3', '/tmp/out.ogg'),
+    ['-y', '-i', '/tmp/in.mp3', '-vn', '-c:a', 'libopus', '-b:a', '32k', '-ar', '48000', '-ac', '1', '/tmp/out.ogg']);
+});
+check('isOggBuffer OggS header / junk', () => {
+  assert.ok(features.isOggBuffer(Buffer.from('OggS\x00\x02rest')));
+  assert.ok(!features.isOggBuffer(Buffer.from([0x49, 0x44, 0x33, 0x04]))); // MP3 ID3 is not OGG
+  assert.ok(!features.isOggBuffer(Buffer.alloc(0)));
+  assert.ok(!features.isOggBuffer(null));
+});
+check('chooseAudioDelivery ptt only for converted ogg, mp3 is regular audio', () => {
+  assert.deepStrictEqual(features.chooseAudioDelivery(true),
+    { format: 'ogg', mimetype: 'audio/ogg; codecs=opus', ptt: true });
+  assert.deepStrictEqual(features.chooseAudioDelivery(false),
+    { format: 'mp3', mimetype: 'audio/mpeg', ptt: false });
+});
+check('parseFfmpegDuration from stderr, null when absent', () => {
+  assert.strictEqual(features.parseFfmpegDuration('  Duration: 00:01:05.42, start: 0.0'), 65);
+  assert.strictEqual(features.parseFfmpegDuration('Duration: 01:00:00.00'), 3600);
+  assert.strictEqual(features.parseFfmpegDuration('no duration here'), null);
+  assert.strictEqual(features.parseFfmpegDuration(''), null);
+  assert.strictEqual(features.parseFfmpegDuration(null), null);
+});
 
 console.log(`\nFEATURE TESTS: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
