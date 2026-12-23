@@ -16,6 +16,15 @@
 const MAX_CHUNK_CHARS = 24000;
 const MAX_MESSAGES_PER_SUMMARY = 2000;
 
+// Token budgets. Groq's openai/gpt-oss-120b is a reasoning model: hidden
+// reasoning tokens count against max_tokens, so a budget sized only for
+// the visible answer (brief was 1200) can be burned entirely on reasoning
+// and return EMPTY content with finish_reason "length" — the live bug
+// behind "I could not build a summary from those messages". Budgets are
+// therefore sized for reasoning + answer; the prompt's word caps, not
+// max_tokens, control visible length.
+const TOKEN_BUDGETS = { chunk: 4000, brief: 4000, full: 6000, forme: 3000, vibe: 2500 };
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function formatTime(ts) {
@@ -52,7 +61,25 @@ function chunkMessages(messages) {
   return chunks;
 }
 
-async function callLLM(config, systemPrompt, userPrompt, maxTokens = 4096) {
+// Pure request-body builder (exported for tests). gpt-oss models get
+// reasoning_effort "low" (Groq-supported) so reasoning does not eat the
+// whole budget before any visible answer is produced; other models are
+// sent exactly as before.
+function buildLlmBody(config, systemPrompt, userPrompt, maxTokens) {
+  const body = {
+    model: config.model,
+    temperature: 0.2,
+    max_tokens: maxTokens,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+  };
+  if (String(config.model || '').includes('gpt-oss')) body.reasoning_effort = 'low';
+  return body;
+}
+
+async function callLLMOnce(config, systemPrompt, userPrompt, maxTokens) {
   const url = config.baseUrl.replace(/\/$/, '') + '/chat/completions';
   // Retry on rate limits (429) with backoff — the Groq free tier caps how
   // fast calls can go, and a summary of thousands of messages makes many.
@@ -63,22 +90,17 @@ async function callLLM(config, systemPrompt, userPrompt, maxTokens = 4096) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${config.apiKey}`,
       },
-      body: JSON.stringify({
-        model: config.model,
-        temperature: 0.2,
-        max_tokens: maxTokens,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+      body: JSON.stringify(buildLlmBody(config, systemPrompt, userPrompt, maxTokens)),
     });
     if (res.ok) {
       const data = await res.json();
-      const content = data.choices && data.choices[0] && data.choices[0].message
-        ? data.choices[0].message.content
-        : '';
-      return (content || '').trim();
+      const choice = data.choices && data.choices[0] ? data.choices[0] : {};
+      const content = choice.message ? choice.message.content : '';
+      return {
+        text: (content || '').trim(),
+        finishReason: choice.finish_reason || 'unknown',
+        usage: data.usage || null,
+      };
     }
     if (res.status === 429 && attempt < 3) {
       const waitMs = Math.min(1000 * 2 ** attempt * 5, 60000);
@@ -88,6 +110,27 @@ async function callLLM(config, systemPrompt, userPrompt, maxTokens = 4096) {
     const body = await res.text().catch(() => '');
     throw new Error(`LLM request failed (${res.status}): ${body.slice(0, 200)}`);
   }
+}
+
+async function callLLM(config, systemPrompt, userPrompt, maxTokens = 4096) {
+  let result = await callLLMOnce(config, systemPrompt, userPrompt, maxTokens);
+  if (result.text) return result.text;
+  // Empty content on a 200 is almost always reasoning burn hitting the
+  // token cap (finish_reason "length"). Log the evidence (no secrets),
+  // retry once with double the budget, then fail loudly so commands show
+  // an honest AI-service failure instead of "could not build a summary".
+  const retryTokens = Math.min(maxTokens * 2, 8000);
+  console.error(
+    `LLM empty content: finish_reason=${result.finishReason} max_tokens=${maxTokens} ` +
+    `model=${config.model} usage=${JSON.stringify(result.usage || {})} — retrying with max_tokens=${retryTokens}`
+  );
+  result = await callLLMOnce(config, systemPrompt, userPrompt, retryTokens);
+  if (result.text) return result.text;
+  console.error(
+    `LLM empty content again: finish_reason=${result.finishReason} max_tokens=${retryTokens} ` +
+    `model=${config.model} usage=${JSON.stringify(result.usage || {})}`
+  );
+  throw new Error(`LLM returned empty content (finish_reason=${result.finishReason}, max_tokens=${retryTokens})`);
 }
 
 // Shared anti-vagueness rules. These are the core of the fix: a summary
@@ -322,7 +365,7 @@ function finalPrompt({ chunkSummaries, mentions, contributors, label, count, tru
 async function extractChunkNotes(messages, config) {
   const chunkSummaries = [];
   for (const chunk of chunkMessages(messages)) {
-    const notes = await callLLM(config, CHUNK_SYSTEM, chunkPrompt(chunk.map(formatMessageLine)), 3500);
+    const notes = await callLLM(config, CHUNK_SYSTEM, chunkPrompt(chunk.map(formatMessageLine)), TOKEN_BUDGETS.chunk);
     if (notes) chunkSummaries.push(notes);
   }
   return chunkSummaries;
@@ -339,10 +382,10 @@ async function summarizeDetailed(messages, { config, requesterName, mentions, co
   const base = { chunkSummaries, mentions, contributors, label, count: messages.length, truncated, requesterName };
   let brief = null; let full = null;
   if (mode === 'brief' || cacheFull) {
-    brief = await callLLM(config, BRIEF_SYSTEM, briefPrompt(base), 1200);
+    brief = await callLLM(config, BRIEF_SYSTEM, briefPrompt(base), TOKEN_BUDGETS.brief);
   }
   if (mode === 'full' || cacheFull) {
-    full = await callLLM(config, FINAL_SYSTEM, finalPrompt(base), 6000);
+    full = await callLLM(config, FINAL_SYSTEM, finalPrompt(base), TOKEN_BUDGETS.full);
   }
   return { text: mode === 'full' ? full : brief, brief, full, mode };
 }
@@ -359,12 +402,12 @@ async function summarizeForme(messages, { config, requesterName, mentions, label
   const chunkSummaries = await extractChunkNotes(messages, config);
   return callLLM(config, BRIEF_SYSTEM, formePrompt({
     chunkSummaries, mentions, label, count: messages.length, requesterName,
-  }), 900);
+  }), TOKEN_BUDGETS.forme);
 }
 
 async function summarizeVibe(messages, { config, label }) {
   if (messages.length === 0) return null;
-  return callLLM(config, VIBE_SYSTEM, vibePrompt(messages, label), 700);
+  return callLLM(config, VIBE_SYSTEM, vibePrompt(messages, label), TOKEN_BUDGETS.vibe);
 }
 
 module.exports = {
@@ -382,4 +425,6 @@ module.exports = {
   _briefLengthGuidance: briefLengthGuidance,
   _formatMessageLine: formatMessageLine,
   _chunkMessages: chunkMessages,
+  _buildLlmBody: buildLlmBody,
+  _tokenBudgets: TOKEN_BUDGETS,
 };

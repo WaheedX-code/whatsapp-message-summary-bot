@@ -221,4 +221,26 @@ check('parseFfmpegDuration from stderr, null when absent', () => {
   assert.strictEqual(features.parseFfmpegDuration(null), null);
 });
 
+// Empty-summary bug: reasoning model budgets + reasoning_effort
+check('buildLlmBody gpt-oss gets reasoning_effort low, max_tokens passthrough', () => {
+  const b = summarize._buildLlmBody({ model: 'openai/gpt-oss-120b' }, 'sys', 'usr', 4000);
+  assert.strictEqual(b.reasoning_effort, 'low');
+  assert.strictEqual(b.max_tokens, 4000);
+  assert.strictEqual(b.model, 'openai/gpt-oss-120b');
+  assert.strictEqual(b.temperature, 0.2);
+  assert.deepStrictEqual(b.messages, [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'usr' },
+  ]);
+});
+check('buildLlmBody non-gpt-oss model has no reasoning_effort', () => {
+  const b = summarize._buildLlmBody({ model: 'gpt-4o-mini' }, 'sys', 'usr', 2500);
+  assert.ok(!('reasoning_effort' in b));
+  assert.strictEqual(b.max_tokens, 2500);
+});
+check('token budgets sized for reasoning + answer', () => {
+  assert.deepStrictEqual(summarize._tokenBudgets,
+    { chunk: 4000, brief: 4000, full: 6000, forme: 3000, vibe: 2500 });
+});
+
 console.log(`\nFEATURE TESTS: ${passed} passed${process.exitCode ? ' (with failures)' : ''}`);
