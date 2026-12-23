@@ -250,7 +250,9 @@ const SPECIFICITY_RULES =
   'on vendor confirmation; Funmi countered that the vendor said diesel ' +
   'was included; Tunde is checking" — never flatten that to "Chidi ' +
   'asked if diesel is covered". A proposal with a quantity is a ' +
-  'position, not a question.\n' +
+  'position, not a question. A claimed inclusion is not a confirmed ' +
+  'one: write "vendor said included, unconfirmed" — never "diesel is ' +
+  'included" — unless the messages confirm it.\n' +
   '- Banter present in the messages gets exactly one labelled ' +
   'banter line in a brief, at most 12 words, naming who teased whom ' +
   'about what (pattern: "Banter: Bola teased Chidi about United ' +
@@ -641,6 +643,28 @@ function briefLint(text, count, density = 0.5) {
   }
   return issues;
 }
+// Third live failure (23 Dec 2026): length enforcement worked
+// (213 -> 211 -> 182 words) but the shorten pass dropped the banter
+// line entirely, even though the shorten prompt listed it as
+// must-keep. Prompt wording alone does not hold, so banter presence
+// is checked deterministically after shortening and repaired once.
+function notesIndicateBanter(chunkSummaries) {
+  const notes = (chunkSummaries || []).join('\n');
+  // Chunk notes always carry a "Social / banter:" heading; only its
+  // content counts, and "None stated" means there was no banter.
+  const section = notes.match(/Social \/ banter:\s*\n([\s\S]*?)(?:\n[A-Z][^\n]{0,60}:\s*\n|$)/);
+  if (section) {
+    const body = section[1].trim();
+    return body.length > 0 && !/^none stated/i.test(body);
+  }
+  return /\b(banter|teased|teasing)\b/i.test(notes);
+}
+function hasBanterLine(text) {
+  return /(^|\n)\s*[-•*]?\s*\**banter\**\s*[:—-]/i.test(String(text || ''));
+}
+function banterMissing(text, chunkSummaries) {
+  return notesIndicateBanter(chunkSummaries) && !hasBanterLine(text);
+}
 function notesAreSubstantive(chunkSummaries) {
   const notes = (chunkSummaries || []).join('\n');
   return /(₦|NGN|naira|\b\d{1,3}(,\d{3})+\b|deadline|decided|agreed|action|asked|owe|paid|deposit)/i.test(notes);
@@ -732,8 +756,12 @@ function shortenPrompt({ draft, chunkSummaries, requesterName, count, density, c
     'Never cut: what needs ' + (requesterName || 'the requester') + ' (only items explicitly directed to them), ' +
     'decisions with reasons, final figures with negotiation progression, money total/recipient/deadline/' +
     'paid-owed status, both sides of a disagreement with quantities, who-asked-whom with reply status, ' +
-    'still-open items and who is waiting on whom, the one labelled banter line (who teased whom, max 12 words), ' +
-    'and [voice note] source markers. Invent nothing; use the notes for must-keep facts.\n\n' +
+    'still-open items and who is waiting on whom, and [voice note] source markers. ' +
+    'MUST-KEEP, never cut to save words: the one labelled banter line (who teased whom about what, max 12 words) ' +
+    'whenever the notes show banter — if the draft lost it, restore it from the notes; both sides of a ' +
+    'disagreement with quantities; the negotiation progression; money total/recipient/deadline/paid-owed ' +
+    'status; and the requester ask. Cut repetition and minor topics instead. ' +
+    'Invent nothing; use the notes for must-keep facts.\n\n' +
     'Detailed notes (must-keep facts):\n' + (chunkSummaries || []).join('\n---\n') +
     '\n\nOverlong brief to shorten:\n' + draft
   );
@@ -766,6 +794,53 @@ async function enforceBriefLength(config, { text, chunkSummaries, requesterName,
   }
   console.log('Brief word counts: final=' + wordCount(current) + ' ceiling=' + ceiling);
   return current;
+}
+
+function repairBanterPrompt({ draft, chunkSummaries, ceiling }) {
+  return (
+    'This brief WhatsApp summary lost its banter line. The notes show banter, ' +
+    'but the summary has no labelled banter bullet. Reply with the FULL corrected ' +
+    'summary only — no explanation, no preamble.\n\n' +
+    'Add exactly one bullet inside *What happened*, at most 12 words, in the form ' +
+    '"• Banter: <Name> teased <Name> about <topic>; <Name> replied <short reply>" — ' +
+    'using only who teased whom from the notes, inventing nothing. Keep every other ' +
+    'fact, figure, section and line as it is. The summary is ' + wordCount(draft) +
+    ' words and must stay at or under ' + ceiling + ' words: if adding the banter ' +
+    'line would exceed the ceiling, compress repeated or minor wording elsewhere — ' +
+    'never drop decisions, final figures, money status, disagreement sides, the ' +
+    'negotiation progression, or the requester ask.\n\n' +
+    'Detailed notes:\n' + (chunkSummaries || []).join('\n---\n') +
+    '\n\nSummary to repair:\n' + draft
+  );
+}
+// One repair call, only when banter is deterministically missing.
+// Accepted only if the result is summary-like, has the banter line,
+// and stays within the ceiling; otherwise the original is kept and
+// the omission is logged, never silently shipped as success.
+async function repairMissingBanter(config, { text, chunkSummaries, count, density }) {
+  if (!banterMissing(text, chunkSummaries)) return text;
+  const ceiling = briefWordRange(Number(count), density)[1];
+  console.log(
+    'Brief banter line missing after shorten/self-check: words=' + wordCount(text) +
+    ' ceiling=' + ceiling + ' — attempting one repair call'
+  );
+  try {
+    const candidate = await callLLM(
+      config,
+      'You repair WhatsApp brief summaries by restoring a missing banter line from source notes. You reply with the corrected summary only.',
+      repairBanterPrompt({ draft: text, chunkSummaries, ceiling }),
+      TOKEN_BUDGETS.verifyBrief
+    );
+    const ok = isSummaryLike(candidate) && hasBanterLine(candidate) && wordCount(candidate) <= ceiling;
+    console.log(
+      'Brief banter repair: candidateWords=' + wordCount(candidate) +
+      ' hasBanter=' + hasBanterLine(candidate) + ' accepted=' + ok
+    );
+    return ok ? candidate : text;
+  } catch (err) {
+    console.error('Brief banter repair failed, keeping current text:', err.message);
+    return text;
+  }
 }
 
 async function selfCheck(config, { draft, chunkSummaries, mode, requesterName, count, density }) {
@@ -811,11 +886,20 @@ async function summarizeDetailed(messages, { config, requesterName, mentions, co
   let brief = null; let full = null;
   if (mode === 'brief' || cacheFull) {
     brief = await callLLM(config, BRIEF_SYSTEM, briefPrompt(base), TOKEN_BUDGETS.brief);
-    brief = await selfCheck(config, { draft: brief, chunkSummaries, mode: 'brief', requesterName, count: messages.length, density: base.density });
-    // Code-enforced ceiling, whatever the draft/revision did. Runs
+    // Shorten BEFORE the self-check when over ceiling, so verification
+    // judges the text that will actually ship; then enforce again in
+    // case a self-check revision grew it. Code-enforced ceiling runs
     // even if SUMMARY_SELF_CHECK=0: length is a delivery guarantee,
-    // and this only calls the LLM when the brief is actually over.
+    // and it only calls the LLM when the brief is actually over.
+    // Latency: at most one extra call versus the old order, and only
+    // on over-ceiling briefs; the banter repair below adds one call
+    // only when banter is deterministically missing.
     brief = await enforceBriefLength(config, { text: brief, chunkSummaries, requesterName, count: messages.length, density: base.density });
+    brief = await selfCheck(config, { draft: brief, chunkSummaries, mode: 'brief', requesterName, count: messages.length, density: base.density });
+    brief = await enforceBriefLength(config, { text: brief, chunkSummaries, requesterName, count: messages.length, density: base.density });
+    // Third live failure: the shorten pass dropped the banter line.
+    // Deterministic check after all length work; repair once.
+    brief = await repairMissingBanter(config, { text: brief, chunkSummaries, count: messages.length, density: base.density });
   }
   if (mode === 'full' || cacheFull) {
     full = await callLLM(config, FINAL_SYSTEM, finalPrompt(base), TOKEN_BUDGETS.full);
@@ -870,6 +954,10 @@ module.exports = {
   _chooseShorterValid: chooseShorterValid,
   _shortenPrompt: shortenPrompt,
   _enforceBriefLength: enforceBriefLength,
+  _notesIndicateBanter: notesIndicateBanter,
+  _hasBanterLine: hasBanterLine,
+  _banterMissing: banterMissing,
+  _repairBanterPrompt: repairBanterPrompt,
   _notesAreSubstantive: notesAreSubstantive,
   _specificityRules: SPECIFICITY_RULES,
   _buildLlmBody: buildLlmBody,

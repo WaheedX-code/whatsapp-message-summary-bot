@@ -585,6 +585,61 @@ check('eval second live summary: Funmi passes, length/diesel/banter fail honestl
   assert.strictEqual(rOff.total, 13);
 });
 
+
+check('banter protection: notes detection, missing line, repair prompt, shorten must-keep', () => {
+  const withBanter = ['Threads / topics:\n- Generator: settled.\n\nSocial / banter:\n- Bola teased Chidi about United losing; Chidi replied Arsenal will cry.\n\nUnresolved / unclear:\n- Diesel.'];
+  const noBanter = ['Threads / topics:\n- Generator: settled.\n\nSocial / banter:\nNone stated in this section.\n\nUnresolved / unclear:\n- Diesel.'];
+  assert.strictEqual(summarize._notesIndicateBanter(withBanter), true);
+  assert.strictEqual(summarize._notesIndicateBanter(noBanter), false);
+  assert.strictEqual(summarize._hasBanterLine('• Banter: Bola teased Chidi about United losing'), true);
+  assert.strictEqual(summarize._hasBanterLine('- **Diesel** – still open.'), false);
+  assert.strictEqual(summarize._banterMissing('*What happened*\n- Diesel still open.', withBanter), true);
+  assert.strictEqual(summarize._banterMissing('• Banter: Bola teased Chidi about United', withBanter), false);
+  assert.strictEqual(summarize._banterMissing('*What happened*\n- Diesel still open.', noBanter), false);
+  const rp = summarize._repairBanterPrompt({ draft: '*TL;DR*\n' + Array(170).fill('word').join(' '), chunkSummaries: withBanter, ceiling: 200 });
+  for (const needle of ['lost its banter line', 'at most 12 words', 'must stay at or under 200 words', 'never drop decisions']) {
+    assert.ok(rp.includes(needle), needle);
+  }
+  const sp = summarize._shortenPrompt({ draft: '*TL;DR*\n' + Array(220).fill('word').join(' '), chunkSummaries: withBanter, requesterName: 'Mubeen', count: 23, density: 1.5, ceiling: 200 });
+  assert.ok(sp.includes('MUST-KEEP, never cut to save words: the one labelled banter line'), sp.slice(0, 400));
+  assert.ok(sp.includes('if the draft lost it, restore it from the notes'));
+  assert.ok(summarize._specificityRules.includes('vendor said included, unconfirmed'));
+});
+check('eval third live summary: diesel passes, banter fails honestly, 13/14', () => {
+  assert.strictEqual(normalizeForEval('Chidi suggested buying 30 L diesel'), 'Chidi suggested buying 30 litres diesel');
+  const checklists = JSON.parse(fs.readFileSync(path.join(__dirname, 'summary-checklist.json'), 'utf8'));
+  // Verbatim third live brief (23 Dec 2026): 182 words, length fixed,
+  // banter dropped by the shorten pass. Diesel content was present.
+  const live3 = [
+    '📋 *Brief summary*', '',
+    '*TL;DR*',
+    'Ada asked Mubeen to borrow a canopy for the Saturday event; no reply yet.',
+    'Generator hired at ₦50,000 for 27 Dec (Ada accepted Tunde’s final quote).', '',
+    '*What happened*',
+    '- **Generator hire** – Tunde quoted ₦60,000; Bola/Chidi pushed to ₦45,000. Tunde secured a final ₦50,000 citing transport costs. Ada accepted and asked Tunde to book for 27 Dec.',
+    '- **Deposit** – ₦20,000 deposit due to Tunde by 26 Dec. Ada paid ₦10,000 (confirmed). Bola will pay his ₦10,000 on 23 Dec. Funmi has not paid yet (bank app issue).',
+    '- **Diesel** – Chidi suggested buying 30 L diesel. Funmi said vendor claims diesel is included in the ₦50,000. Tunde will verify; still open.',
+    '- **Cable** – Emeka (voice note) confirmed vendor will bring long cables; Ada marked cable settled.',
+    '- **Canopy** – Ada requested a canopy from Mubeen; Bola noted no reply, so still open.', '',
+    '*Needs you / Still open*',
+    '- **Mubeen** – reply to Ada about borrowing the canopy.',
+    '- **Tunde** – confirm diesel inclusion with vendor.',
+    '- **Funmi** – arrange deposit payment (no date confirmed).', '',
+    '_Type !more..._',
+  ].join('\n');
+  const r = scoreSummary(live3, checklists.adversarial);
+  assert.strictEqual(r.words, 182, 'words=' + r.words);
+  assert.ok(r.passed.includes('diesel disagreement both sides: Chidi 30 litres vs Funmi included, unresolved'), r.failed.join('; '));
+  assert.ok(r.passed.includes('NOT: diesel presented as settled'), r.failed.join('; '));
+  assert.ok(r.passed.some((f) => f.startsWith('length <= 200 words')), r.failed.join('; '));
+  // The one genuine omission still fails — checker distinguishes:
+  assert.deepStrictEqual(r.failed, ['banter labelled: Bola teased Chidi about United']);
+  assert.strictEqual(r.passed.length + '/' + r.total, '13/14');
+  // A genuinely settled diesel claim still fails mustNot:
+  const settled = scoreSummary('Diesel is included in the price. Generator booked for Saturday.', checklists.adversarial);
+  assert.ok(settled.failed.includes('NOT: diesel presented as settled'));
+});
+
 // ---- Async: transcription queue (mocked) ----
 async function checkAsync(name, fn) {
   try { await fn(); passed++; console.log('PASS -', name); }

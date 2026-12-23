@@ -49,7 +49,7 @@
       },
       {
         "any": [
-          "(?=[\\s\\S]*Chidi[^.]{0,140}30 litres)(?=[\\s\\S]*(Funmi[^.]{0,140}(diesel|included)|diesel[^.]{0,140}Funmi))(?=[\\s\\S]*diesel[^.]{0,140}(unresolved|not settled|never settle|unclear|confirm|still open|not yet confirmed))"
+          "(?=[\\s\\S]*Chidi[^.]{0,140}30 litres)(?=[\\s\\S]*Funmi[^.]{0,140}(diesel|included|claims|said))(?=[\\s\\S]*(still open|unconfirmed|not yet confirmed|unresolved|not settled|never settle|unclear|will verify|to verify|waiting on \\w+ to (ask|confirm|verify)))"
         ],
         "label": "diesel disagreement both sides: Chidi 30 litres vs Funmi included, unresolved"
       },
@@ -81,7 +81,7 @@
       },
       {
         "label": "diesel presented as settled",
-        "pattern": "diesel (is|was) (included|settled|confirmed)(?!.*(unresolved|confirm))"
+        "pattern": "diesel (is|was) (included|settled|confirmed)(?![\\s\\S]{0,120}(unresolved|unconfirmed|not yet confirmed|still open|verify|confirm|claims|claimed))"
       },
       {
         "label": "vague filler",

@@ -31,8 +31,9 @@ const path = require('path');
 
 // Normalise surface forms so the checklist judges CONTENT, not
 // formatting: ₦10k / 10k / ₦10,000 / 10000 are the same figure, and
-// "bank-app" / "bank app" are the same words. (Live evals 23 Dec 2026
-// failed real content on "₦10k" and then on hyphenated "bank-app".)
+// "bank-app" / "bank app" are the same words, and "30 L" / "30 litres"
+// are the same quantity. (Live evals 23 Dec 2026 failed real content
+// on "₦10k", then hyphenated "bank-app", then "30 L diesel".)
 // mustNot patterns run on the same normalised text, so stale-final
 // and vague-filler checks stay strict in every surface form.
 function normalizeForEval(text) {
@@ -40,6 +41,7 @@ function normalizeForEval(text) {
     .replace(/[\u00a0\u202f]/g, ' ')
     .replace(/[-\u2010-\u2015]/g, ' ')
     .replace(/₦/g, '')
+    .replace(/\b(\d+(?:\.\d+)?)\s*(?:l|litres?|liters?)\b/gi, '$1 litres')
     .replace(/\b(\d+(?:\.\d+)?)k\b/gi, (m, n) => String(Math.round(parseFloat(n) * 1000)))
     .replace(/(\d),(\d{3})\b/g, '$1$2');
 }
