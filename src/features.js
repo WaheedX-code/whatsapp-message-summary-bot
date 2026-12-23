@@ -36,7 +36,9 @@ function bullets(sectionText) {
 }
 
 // Open loops from a summary: action items + unanswered questions.
-// Brief mode merges decisions/actions and uses "Still open".
+// Brief mode has three sections (TL;DR / What happened / Needs you /
+// Still open); its open items live in "Needs you / Still open".
+// Older cached briefs (Decisions/actions + Still open) still parse.
 function parseOpenLoops(summaryText) {
   const loops = [];
   const add = (kind, raw) => {
@@ -57,6 +59,19 @@ function parseOpenLoops(summaryText) {
   }
   for (const b of bullets(getSection(summaryText, ['Unanswered questions']))) add('question', b);
   for (const b of bullets(getSection(summaryText, ['Still open']))) add('question', b);
+  // New brief shape: "You: Ada → Mubeen: canopy ask, reply still
+  // needed" is an action for the requester; "Open: diesel — waiting
+  // on Tunde to ask vendor" is an action for the named owner when it
+  // names one, otherwise an open question.
+  for (const b of bullets(getSection(summaryText, ['Needs you / Still open']))) {
+    if (/^you:/i.test(b)) add('action', b.replace(/^you:\s*/i, ''));
+    else if (/^open:/i.test(b)) {
+      const body = b.replace(/^open:\s*/i, '');
+      const waiting = body.match(/waiting on ([A-Z][a-z]+) to (.+)$/);
+      if (waiting) loops.push({ kind: 'action', ownerName: waiting[1], text: `${waiting[1]} — ${waiting[2]}` });
+      else add('question', body);
+    } else add('question', b);
+  }
   // Dedupe within this summary.
   const seen = new Set();
   return loops.filter((l) => {

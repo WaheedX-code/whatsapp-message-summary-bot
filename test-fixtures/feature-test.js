@@ -29,7 +29,8 @@ check('brief length guidance 100 msgs is 180-280', () => {
 });
 check('brief prompt sections + no timeline/banter sections', () => {
   const p = summarize._briefPrompt({ chunkSummaries: ['notes'], mentions: [], label: 'last 100 messages', count: 100, truncated: false, requesterName: 'Mubeen' });
-  for (const s of ['*TL;DR*', '*Key topics*', '*Decisions/actions*', '*Mentions of you*', '*Still open*', '!more', '180-280']) assert.ok(p.includes(s), s);
+  for (const s of ['*TL;DR*', '*What happened*', '*Needs you / Still open*', '!more', '180-280']) assert.ok(p.includes(s), s);
+  for (const s of ['*Key topics*', '*Decisions/actions*', '*Mentions of you*']) assert.ok(!p.includes('\n' + s + '\n'), 'old brief section must be gone: ' + s);
   assert.ok(!p.includes('*What happened, in order*\n•'));
   assert.ok(p.includes('No timeline'));
 });
@@ -242,7 +243,7 @@ check('buildLlmBody non-gpt-oss model has no reasoning_effort', () => {
 });
 check('token budgets sized for reasoning + answer', () => {
   assert.deepStrictEqual(summarize._tokenBudgets,
-    { chunk: 4000, brief: 4000, full: 6000, forme: 3000, vibe: 2500, verifyBrief: 4000, verifyFull: 6000 });
+    { chunk: 4000, brief: 4000, full: 6000, forme: 3000, vibe: 2500, verifyBrief: 4000, verifyFull: 6000, shortenBrief: 4000 });
 });
 
 // ---- Voice-note transcription helpers (summary completeness) ----
@@ -412,9 +413,10 @@ check('money semantics: total vs each never inferred, deposit/contribution/balan
 });
 check('brief anti-repetition structure: TL;DR 2 lines, detail once, actions no restate', () => {
   const b = summarize._briefPrompt({ chunkSummaries: ['n'], mentions: [], label: 'x', count: 23, truncated: false, requesterName: 'Mubeen', density: 1.5 });
-  for (const needle of ['ANTI-REPETITION RULE', 'AT MOST TWICE', 'MAX 2 lines, about 45 words',
-    'carries the detail ONCE', 'Do not restate a decision', 'Covered above',
-    'one allowed repeat', 'No recap of settled topics', '140-200']) {
+  for (const needle of ['ANTI-REPETITION RULE', 'appears ONCE in detail', 'MAX 2 lines, about 45 words',
+    'only three sections', 'carries ALL the detail ONCE',
+    'no separate actions section', 'Do not restate figures',
+    'explicitly', 'never write "you need to follow up on X"', '140-200']) {
     assert.ok(b.includes(needle), needle);
   }
   assert.deepStrictEqual(summarize.briefWordRange(23, 1.5), [140, 200]); // dense 23 msgs, not 260
@@ -422,12 +424,13 @@ check('brief anti-repetition structure: TL;DR 2 lines, detail once, actions no r
 check('brief rules: negotiation progression, both disagreement sides, banter line, voice marker', () => {
   const b = summarize._briefPrompt({ chunkSummaries: ['n'], mentions: [], label: 'x', count: 23, truncated: false, requesterName: 'Mubeen', density: 1.5 });
   for (const needle of ['compact progression', 'first → counter → final',
-    'BOTH positions with quantities', 'Banter: one labelled line only',
+    'BOTH positions with quantities', 'Banter: one labelled bullet only, at most 12 words',
     '[voice note]:', 'who teased whom']) {
     assert.ok(b.includes(needle), needle);
   }
   const rules = summarize._specificityRules;
-  assert.ok(rules.includes('exactly one labelled') && rules.includes('Keep source markers'));
+  assert.ok(rules.includes('exactly one labelled') && rules.includes('at most 12 words') && rules.includes('Keep source markers'));
+  assert.ok(rules.includes('30 litres of diesel') && rules.includes('Bola teased Chidi about United'));
 });
 check('briefLint: word ceiling + repeated figures force self-check', () => {
   const long = Array(260).fill('word').join(' ');
@@ -472,13 +475,114 @@ check('eval robustness: actual live summary — content passes, real omissions s
     assert.ok(r.passed.includes(label), label + ' should pass; failed: ' + r.failed.join('; '));
   }
   // Real omissions still fail — eval distinguishes, not gamed:
-  for (const label of ['negotiation progression or superseded 60000', 'banter labelled, United teasing not fact']) {
+  for (const label of ['negotiation progression or superseded 60000', 'banter labelled: Bola teased Chidi about United']) {
     assert.ok(r.failed.includes(label), label + ' should still fail');
   }
   // mustNot stays strict in k-form:
   const stale = scoreSummary('Generator final 60k accepted. Various topics were discussed.', checklists.adversarial);
   assert.ok(stale.failed.includes('NOT: old generator price presented as final'));
   assert.ok(stale.failed.includes('NOT: vague filler'));
+});
+
+
+// ---- Second live-eval iteration (23 Dec 2026, 12/13 but 313 words) ----
+check('brief cache aliases + open loops read Needs you / Still open', () => {
+  const brief = [
+    '📋 *Brief summary* (last 23 messages)', '',
+    '*TL;DR*', 'Mubeen: Ada asked you about a canopy for Saturday, reply needed. Generator fixed at ₦50,000.', '',
+    '*What happened*',
+    '• Generator — ₦60,000 → ₦45,000 push → ₦50,000 final; Tunde to book.',
+    '• Diesel — Chidi proposed buying 30 litres; Funmi countered vendor said included; Tunde checking.', '',
+    '*Needs you / Still open*',
+    '• You: Ada → Mubeen: canopy borrow ask, reply still needed',
+    '• Open: diesel inclusion — waiting on Tunde to ask vendor',
+  ].join('\n');
+  // Same alias lists commands.js uses for !actions/!mentions/!decisions.
+  assert.ok(features.getSection(brief, ['Action items', 'Decisions/actions', 'Needs you / Still open']).includes('canopy'));
+  assert.ok(features.getSection(brief, ['Mentions of you', 'Who mentioned whom', 'Needs you / Still open']).includes('Ada → Mubeen'));
+  assert.ok(features.getSection(brief, ['Decisions made', 'Decisions/actions', 'What happened']).includes('₦50,000 final'));
+  const loops = features.parseOpenLoops(brief);
+  assert.strictEqual(loops.length, 2, JSON.stringify(loops));
+  assert.strictEqual(loops[0].kind, 'action');
+  assert.ok(loops[0].text.includes('canopy'));
+  assert.deepStrictEqual([loops[1].kind, loops[1].ownerName], ['action', 'Tunde']);
+  assert.ok(loops[1].text.includes('ask vendor'));
+});
+check('chooseShorterValid: longer revision over ceiling rejected, shorter accepted', () => {
+  const over = '*TL;DR*\n' + Array(312).fill('word').join(' '); // 313 words with heading
+  const longer = '*TL;DR*\n' + Array(340).fill('word').join(' ');
+  const shorterOver = '*TL;DR*\n' + Array(240).fill('word').join(' ');
+  const within = '*TL;DR*\n' + Array(180).fill('word').join(' ');
+  const r1 = summarize._chooseShorterValid(over, longer, 200);
+  assert.strictEqual(r1.accepted, false);
+  assert.strictEqual(r1.text, over);
+  assert.ok(r1.reason.includes('longer than over-ceiling'));
+  assert.strictEqual(summarize._chooseShorterValid(over, shorterOver, 200).accepted, true);
+  const r3 = summarize._chooseShorterValid(over, within, 200);
+  assert.ok(r3.accepted && r3.reason.includes('within ceiling'));
+  // Within-ceiling draft: accuracy revision may grow to ceiling, not beyond.
+  assert.strictEqual(summarize._chooseShorterValid(within, shorterOver, 200).accepted, false);
+  assert.strictEqual(summarize._chooseShorterValid(over, 'looks fine', 200).accepted, false);
+  const sp = summarize._shortenPrompt({
+    draft: over, chunkSummaries: ['notes'], requesterName: 'Mubeen', count: 23, density: 1.5, ceiling: 200,
+  });
+  for (const needle of ['313 words', 'HARD ceiling is 200', 'target is about 180',
+    '*What happened*', '*Needs you / Still open*', 'must-keep facts',
+    'only items explicitly directed to them', 'with quantities', 'banter line']) {
+    assert.ok(sp.includes(needle), needle);
+  }
+  const vp = summarize._verifyPrompt({ draft: over, chunkSummaries: ['n'], mode: 'brief', requesterName: 'Mubeen', count: 23, density: 1.5 });
+  for (const needle of ['never directed to them', 'Tunde checking diesel',
+    '30 litres of diesel', 'United/Arsenal jokes', '313 words', 'ceiling is 200']) {
+    assert.ok(vp.includes(needle), needle);
+  }
+});
+check('eval second live summary: Funmi passes, length/diesel/banter fail honestly', () => {
+  assert.strictEqual(normalizeForEval('Funmi bank-app issue'), 'Funmi bank app issue');
+  const checklists = JSON.parse(fs.readFileSync(path.join(__dirname, 'summary-checklist.json'), 'utf8'));
+  assert.strictEqual(checklists.adversarial.maxWords, 200);
+  // Verbatim second live brief from the Oracle server (23 Dec 2026),
+  // scored 12/13 at 313 words under the old checker.
+  const live2 = [
+    '📋 *Brief summary* (export · 23 messages)', '',
+    '*TL;DR*',
+    'Mubeen, you need to 1) reply to Ada’s canopy request for Saturday, and 2) follow up on diesel inclusion before the deposit deadline. Generator hire fixed at ₦50,000 for 27 Dec; deposit ₦20,000 due to Tunde by 26 Dec.', '',
+    '*Key topics*',
+    '• **Generator price** – Tunde quoted ₦60,000 → Bola countered ₦45,000 → Tunde secured a final ₦50,000 (transport cost) → Ada accepted; Tunde will book the generator for 27 Dec.',
+    '• **Deposit ₦20,000** – set by Tunde, payable to him by 26 Dec. Ada has paid ₦10,000 (confirmed). Bola will pay his ₦10,000 on 23 Dec. Funmi’s payment is pending due to a bank-app issue.',
+    '• **Diesel inclusion** – Chidi asked if diesel is covered; Funmi said the vendor claimed it is, but the group noted it’s not yet confirmed. Tunde will ask the vendor tomorrow.',
+    '• **Canopy request** – Ada → Mubeen: “you fit borrow canopy from your department for Saturday?” – no reply yet.',
+    '• **Cable provision** – Emeka (voice note) confirmed the vendor will bring long cables; Ada thanked – resolved.',
+    '• **Banter** – United/Arsenal jokes (no decisions).', '',
+    '*Decisions / Actions*',
+    '- **Generator hire** – ₦50,000 final; Tunde to book for 27 Dec.',
+    '- **Deposit** – ₦20,000 total; Tunde to collect by 26 Dec.',
+    '- **Ada** – paid ₦10,000 (receipt confirmed).',
+    '- **Bola** – pay ₦10,000 to Tunde by 23 Dec.',
+    '- **Funmi** – attempt deposit payment (bank issue) as soon as possible.',
+    '- **Tunde** – confirm diesel inclusion with vendor (tomorrow).',
+    '- **Mubeen** – reply to Ada’s canopy request.', '',
+    '*Mentions of you*',
+    'Ada → Mubeen: request to borrow a canopy for Saturday – awaiting your reply.', '',
+    '*Still open*',
+    '- Diesel inclusion not yet confirmed (Tunde to ask vendor).',
+    '- Canopy borrowing – waiting on your answer.',
+    '- Full deposit collection – awaiting Bola’s ₦10,000 (by 23 Dec) and Funmi’s payment.', '',
+    '_Type !more for detail, !summary full for the comprehensive version._',
+  ].join('\n');
+  const r = scoreSummary(live2, checklists.adversarial);
+  assert.ok(r.words > 300, 'words=' + r.words); // server reported 313 words
+  // Content that WAS present (hyphenated bank-app) now passes:
+  assert.ok(r.passed.includes('Funmi not paid, bank app'), r.failed.join('; '));
+  // Genuine faults fail explicitly — overlong cannot look like success:
+  assert.ok(r.failed.some((f) => f.startsWith('length <= 200 words')), r.failed.join('; '));
+  assert.ok(r.failed.some((f) => f.startsWith('diesel disagreement both sides')), r.failed.join('; '));
+  assert.ok(r.failed.some((f) => f.startsWith('banter labelled')), r.failed.join('; '));
+  assert.strictEqual(r.total, 14);
+  // --max-words override / disable:
+  const rOff = scoreSummary(live2, checklists.adversarial, { maxWords: 0 });
+  assert.ok(!rOff.failed.some((f) => f.startsWith('length <=')));
+  assert.strictEqual(rOff.total, 13);
 });
 
 // ---- Async: transcription queue (mocked) ----

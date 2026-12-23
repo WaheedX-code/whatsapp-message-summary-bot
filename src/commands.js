@@ -399,13 +399,13 @@ async function handleCommand(ctx) {
       return true;
     }
     case 'actions':
-      await sendText(ctx, cachedSectionReply(ctx, ['Action items', 'Decisions/actions'], 'actions'));
+      await sendText(ctx, cachedSectionReply(ctx, ['Action items', 'Decisions/actions', 'Needs you / Still open'], 'actions'));
       return true;
     case 'mentions':
-      await sendText(ctx, cachedSectionReply(ctx, ['Mentions of you', 'Who mentioned whom'], 'mentions'));
+      await sendText(ctx, cachedSectionReply(ctx, ['Mentions of you', 'Who mentioned whom', 'Needs you / Still open'], 'mentions'));
       return true;
     case 'decisions':
-      await sendText(ctx, cachedSectionReply(ctx, ['Decisions made', 'Decisions/actions'], 'decisions'));
+      await sendText(ctx, cachedSectionReply(ctx, ['Decisions made', 'Decisions/actions', 'What happened'], 'decisions'));
       return true;
     case 'forme':
       await runForme(ctx);

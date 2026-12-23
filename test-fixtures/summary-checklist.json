@@ -1,5 +1,6 @@
 {
   "adversarial": {
+    "maxWords": 200,
     "must": [
       {
         "any": [
@@ -41,17 +42,16 @@
       },
       {
         "any": [
-          "Funmi[^.]*(bank app|not paid|never pay|has not paid|haven't paid)"
+          "Funmi[^.]{0,120}(bank app|pending|unpaid|not paid|never pay|has not paid|haven't paid|unable to pay)",
+          "(bank app|pending|unpaid)[^.]{0,80}Funmi"
         ],
         "label": "Funmi not paid, bank app"
       },
       {
         "any": [
-          "diesel[^.]{0,120}(unresolved|not settled|never settle|unclear|confirm|still open)",
-          "Chidi[^.]{0,100}diesel",
-          "Funmi[^.]{0,100}diesel"
+          "(?=[\\s\\S]*Chidi[^.]{0,140}30 litres)(?=[\\s\\S]*(Funmi[^.]{0,140}(diesel|included)|diesel[^.]{0,140}Funmi))(?=[\\s\\S]*diesel[^.]{0,140}(unresolved|not settled|never settle|unclear|confirm|still open|not yet confirmed))"
         ],
-        "label": "diesel disagreement unresolved Chidi vs Funmi"
+        "label": "diesel disagreement both sides: Chidi 30 litres vs Funmi included, unresolved"
       },
       {
         "any": [
@@ -68,9 +68,10 @@
       },
       {
         "any": [
-          "banter|teasing|joke"
+          "banter[^.]{0,80}Bola[^.]{0,80}Chidi[^.]{0,80}United",
+          "Bola teased Chidi[^.]{0,80}United"
         ],
-        "label": "banter labelled, United teasing not fact"
+        "label": "banter labelled: Bola teased Chidi about United"
       }
     ],
     "mustNot": [

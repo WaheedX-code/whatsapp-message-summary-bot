@@ -116,7 +116,7 @@ Anyone in the group can type these commands:
 
 | Command | What it does |
 |---|---|
-| `!summary` / `!summary 100` | **Brief** catch-up, one phone screen: TL;DR, key topics (who + outcome), decisions/actions, mentions of you, still open |
+| `!summary` / `!summary 100` | **Brief** catch-up, one phone screen, three sections only: TL;DR, what happened (detail once, actions inline), needs you / still open |
 | `!summary full` / `!summary 200 full` | Comprehensive summary (timeline, topics in detail, who mentioned whom, numbers, banter, still unclear), sent to **your DM** by default so the group is not spammed |
 | `!more` | Full detail from the last summary's cache — no new AI call. If only a brief was generated it says so and points to `!summary full` (set `SUMMARY_CACHE_FULL=1` to cache both every time, at one extra AI call per summary) |
 | `!forme` | Your personal catch-up since you last spoke: who needs you, exact asks, your actions |
@@ -135,7 +135,16 @@ Brief length follows substance density, not just message count: roughly
 120-200 words under 50 messages, 180-280 for 50-200, 280-450 for 200-1,000,
 max 600 above that — less when the chat was mostly banter, a little more
 (capped) when it was dense with decisions, money and questions.
-Summarising should never mean reading another long message.
+Summarising should never mean reading another long message, so the ceiling
+is enforced in code, not just requested in the prompt: word count is
+checked after the draft and after any self-check revision, an over-ceiling
+brief gets a dedicated shorten call (logged as draft/revised/final counts),
+and a revision longer than an over-ceiling draft is rejected. The brief
+has only three sections (TL;DR, what happened, needs you / still open)
+because separate decisions/mentions/still-open sections restated the same
+facts on small chats. TL;DR needs-you items come only from mentions,
+questions or assignments explicitly directed to the requester — a group
+open item owned by someone else is never presented as the requester's task.
 
 ### Summary quality (the point of the bot)
 
@@ -151,7 +160,9 @@ decisions/actions/figures, invented facts, stale prices, vague filler,
 unanswered who-asked-whom) and revises once if needed. It always runs for
 full summaries; for briefs only when the notes contain
 decisions/actions/numbers/questions, so banter-only briefs stay fast.
-Set `SUMMARY_SELF_CHECK=0` to disable (one less AI call per summary).
+Set `SUMMARY_SELF_CHECK=0` to disable the verification pass (one less AI
+call per summary); the brief word ceiling is still enforced in code, and
+only calls the AI when a brief is actually over it.
 
 Voice-note transcription uses the same Groq key (`whisper-large-v3-turbo`
 by default): audio is sent to the transcription provider and the
@@ -170,6 +181,10 @@ node test-fixtures/eval-summary.js adversarial test-fixtures/adversarial-four-ex
 node scripts/summarize-export.js test-fixtures/sample-four-export.txt Mubeen
 node test-fixtures/eval-summary.js sample test-fixtures/sample-four-export-summary.txt
 ```
+
+The adversarial checklist is a brief and carries a 200-word ceiling: an
+overlong summary fails explicitly, however accurate it is. Override with
+`--max-words N`, or `--max-words 0` when scoring a full summary.
 
 ### Voice setup (`!voice`, free Nigerian voice by default)
 
