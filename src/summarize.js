@@ -936,6 +936,7 @@ module.exports = {
   summarizeDetailed,
   summarizeForme,
   summarizeVibe,
+  callLLM,
   briefWordRange, densityScore,
   MAX_MESSAGES_PER_SUMMARY,
   // Exported for tests / prompt inspection; not used by the bot at runtime.

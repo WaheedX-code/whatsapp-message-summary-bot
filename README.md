@@ -127,6 +127,8 @@ Anyone in the group can type these commands:
 | `!deadlines` | Dates/deadlines mentioned in the last 500 messages, attributed. Extracted — confirm in the original messages |
 | `!vibe [n]` | Quote of the day, funniest exchange, member spotlight (banter labelled as banter) |
 | `!voice [n]` / `!voice 100 female` | Brief summary as a **Nigerian voice note** (free edge-tts, Abeo by default, Ezinne with `female`); brief text with a plain reason if voice generation fails |
+| `!download <link>` | Download a **public** video up to 5 minutes (YouTube, TikTok, Instagram, X…) and send it into the group; longer videos are refused with a pointer to `!watch` |
+| `!watch <link>` / `!watch female <link>` | Longer than 5 minutes: a short **narrated summary video** (vertical, Nigerian voice, captions, key points, source credited). 5 minutes or under: downloads the original instead |
 | `!poll Question \| Option 1 \| Option 2` | Start a WhatsApp poll (2-12 options; text fallback if poll sending fails) |
 | `!digest` | Brief daily-digest summary |
 | `!help` | Show the commands |
@@ -253,6 +255,59 @@ unofficial route, so it can occasionally be refused or rate-limited. When
 that happens (or edge-tts is not installed yet) `!voice` says why and
 replies with the brief in text — it never fakes audio.
 
+### Video setup (`!download` / `!watch`)
+
+Commands only — tagging the bot or sharing a link does nothing by
+itself. Replying to a message that contains a link with a bare
+`!download` or `!watch` works too, so nobody has to copy-paste.
+
+- **5 minutes or under** → the original video is downloaded (max 720p)
+  and sent into the group, compressed for WhatsApp when needed.
+- **`!download` on a longer video** → refused, with a pointer to `!watch`.
+- **`!watch` on a longer video** (up to 2 hours by default) → the bot
+  downloads the audio only, transcribes it (Groq Whisper, same key as
+  summaries; long audio is split into parts under the 25MB limit),
+  writes a 60-90 second script, narrates it with the Nigerian edge-tts
+  voice (Abeo default, Ezinne with `!watch female`), and builds a
+  vertical 720x1280 summary video with burned-in captions, key points,
+  the title, and the original link credited. A short text summary rides
+  in the caption.
+- **Public links only.** No cookies, no login, no private, paywalled,
+  age-restricted, live, or DRM-protected content. Local/private-network
+  links are rejected. When a site blocks the fetch (Instagram and
+  TikTok do this from time to time), the bot says so plainly.
+- One video job at a time with a small queue; one request per person
+  every 2 minutes by default. Set `OWNER_NUMBER` (or `OWNER_JID`) in
+  `.env` and the owner's requests jump the waiting queue and skip the
+  cooldown. Temporary files are deleted after every job.
+
+Install on the server (Ubuntu 24.04, pipx like edge-tts):
+
+```bash
+sudo apt update && sudo apt install -y ffmpeg fonts-dejavu-core pipx
+pipx install yt-dlp
+```
+
+pipx puts `yt-dlp` in `~/.local/bin`. If the bot under PM2 cannot find
+it on `PATH`, set `YTDLP_CMD=/home/ubuntu/.local/bin/yt-dlp` in `.env`
+(same pattern as `EDGE_TTS_CMD`). Keep yt-dlp fresh — sites change
+often: `pipx upgrade yt-dlp`. Test before trying in the group:
+
+```bash
+yt-dlp --version
+yt-dlp --no-playlist --skip-download --dump-single-json -- "https://www.youtube.com/watch?v=dQw4w9WgXcQ" | head -c 300
+```
+
+Env vars: `VIDEO_ENABLED=0` turns the commands off;
+`VIDEO_MAX_DOWNLOAD_SECONDS` (300), `VIDEO_SUMMARY_MAX_SECONDS` (7200),
+`VIDEO_COOLDOWN_SECONDS` (120), `VIDEO_MAX_QUEUE` (5),
+`VIDEO_MAX_SOURCE_MB` (64), `VIDEO_MAX_MB` (15, WhatsApp send target),
+`YTDLP_CMD`, `FFPROBE_CMD`, `VIDEO_FONT_FILE`, `OWNER_NUMBER`/`OWNER_JID`.
+
+Privacy: for summary videos the audio goes to the transcription
+provider and the transcript to the LLM provider — the same providers
+summaries already use. Nothing is stored after the job finishes.
+
 ### Privacy notes
 
 - Search/recall/money/deadlines only use messages the bot stored since it
@@ -323,8 +378,11 @@ never spams and never joins groups you did not add it to.
 - `src/features.js` — pure extractors: summary sections, open loops,
   money, deadlines, poll parsing, recall escaping. Unit-tested.
 - `src/commands.js` — all `!` commands (see table above).
-- `test-fixtures/feature-test.js` / `mock-test.js` — mock-LLM tests, no
-  network or real keys: `node test-fixtures/feature-test.js`.
+- `src/video.js` — `!download` / `!watch`: yt-dlp metadata/download,
+  queue + cooldown, transcription chunking, summary-video build.
+- `test-fixtures/feature-test.js` / `mock-test.js` / `video-test.js` —
+  mock tests, no network or real keys:
+  `node test-fixtures/feature-test.js && node test-fixtures/video-test.js`.
 
 To change the summary format, edit the prompt in `src/summarize.js`. To
 change the model or chunk size, edit `.env` (`OPENAI_MODEL`) or

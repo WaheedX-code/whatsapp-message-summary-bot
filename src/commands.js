@@ -10,8 +10,10 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { summarizeDetailed, summarizeForme, summarizeVibe, MAX_MESSAGES_PER_SUMMARY } = require('./summarize');
+const { summarizeDetailed, summarizeForme, summarizeVibe, callLLM, MAX_MESSAGES_PER_SUMMARY } = require('./summarize');
 const features = require('./features');
+const { createVideoService } = require('./video');
+const { transcribeAudio } = require('./transcribe');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -27,6 +29,10 @@ const HELP_TEXT =
   `*!digest* — brief daily digest summary
 
 ` +
+  `*Video*\n` +
+  `*!download <link>* — download a public video up to 5 minutes (YouTube, TikTok, Instagram, X…)\n` +
+  `*!watch <link>* — longer video? Get a short narrated summary video instead (!watch female for Ezinne)\n` +
+  `Reply to a link message with just *!download* or *!watch* — no copy-paste needed.\n\n` +
   `*Group memory*\n` +
   `*!recall <word>* — who said what about a topic, exact quotes\n` +
   `*!who <word>* — same search, grouped by person\n` +
@@ -361,6 +367,49 @@ async function runVoice(ctx, arg) {
   await sendText(ctx, brief + `\n\n_Voice generation failed (${failures.join('; ') || 'unknown error'}), so here is the brief in text._`);
 }
 
+// Narration for summary videos reuses the same TTS selection as
+// !voice: edge-tts Nigerian voice by default, API backup if configured.
+async function generateNarration(text, voice) {
+  const speechText = features.cleanSpeechText(text, 2200);
+  const selection = features.selectTtsProvider(process.env);
+  if (selection.provider === 'edge') {
+    try { return await generateEdgeAudio(speechText, voice); }
+    catch (err) {
+      if (!selection.fallbackToApi) throw err;
+      console.error('edge-tts narration failed, trying TTS API:', err.message);
+      return generateApiAudio(speechText);
+    }
+  }
+  if (!selection.hasApiKey) throw new Error('TTS_PROVIDER=api but TTS_API_KEY is not set in .env');
+  return generateApiAudio(speechText);
+}
+
+let videoService = null;
+function getVideoService() {
+  if (!videoService) {
+    videoService = createVideoService({
+      callLlm: callLLM,
+      transcribe: transcribeAudio,
+      generateNarration,
+    });
+  }
+  return videoService;
+}
+
+async function runVideoCommand(ctx, cmd, arg) {
+  const quotedText = ctx.msg
+    ? features.extractReplyContext(ctx.msg.message).quotedText
+    : '';
+  await getVideoService().handle({
+    senderJid: ctx.senderJid,
+    senderName: ctx.senderName,
+    config: ctx.config,
+    sendText: (text) => sendText(ctx, text),
+    sendVideo: (buffer, caption) => send(ctx, ctx.groupJid,
+      { video: buffer, mimetype: 'video/mp4', caption }),
+  }, cmd, arg, quotedText);
+}
+
 function cachedSectionReply(ctx, names, label) {
   const cache = ctx.store.getSummaryCache(ctx.groupJid);
   const text = cache && (cache.full || cache.brief);
@@ -415,6 +464,10 @@ async function handleCommand(ctx) {
       return true;
     case 'voice':
       await runVoice(ctx, arg);
+      return true;
+    case 'download':
+    case 'watch':
+      await runVideoCommand(ctx, parsed.cmd, arg);
       return true;
     case 'loops': {
       const loops = ctx.store.listOpenLoops(groupJid);

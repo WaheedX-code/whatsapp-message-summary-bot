@@ -24,11 +24,11 @@ function transcribeEnabled(env = process.env) {
 }
 
 // One transcription API call. fetchImpl is injectable for tests.
-async function transcribeAudio(buffer, { config, env = process.env, fetchImpl = fetch, mimetype } = {}) {
+async function transcribeAudio(buffer, { config, env = process.env, fetchImpl = fetch, mimetype, filename } = {}) {
   const base = String(config.baseUrl || '').replace(/\/$/, '');
   const model = String(env.TRANSCRIBE_MODEL || '').trim() || 'whisper-large-v3-turbo';
   const form = new FormData();
-  form.append('file', new Blob([buffer], { type: mimetype || 'audio/ogg' }), 'audio.ogg');
+  form.append('file', new Blob([buffer], { type: mimetype || 'audio/ogg' }), filename || 'audio.ogg');
   form.append('model', model);
   form.append('response_format', 'json');
   const language = String(env.TRANSCRIBE_LANGUAGE || '').trim();
