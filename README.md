@@ -302,7 +302,21 @@ Env vars: `VIDEO_ENABLED=0` turns the commands off;
 `VIDEO_MAX_DOWNLOAD_SECONDS` (300), `VIDEO_SUMMARY_MAX_SECONDS` (7200),
 `VIDEO_COOLDOWN_SECONDS` (120), `VIDEO_MAX_QUEUE` (5),
 `VIDEO_MAX_SOURCE_MB` (64), `VIDEO_MAX_MB` (15, WhatsApp send target),
-`YTDLP_CMD`, `FFPROBE_CMD`, `VIDEO_FONT_FILE`, `OWNER_NUMBER`/`OWNER_JID`.
+`YTDLP_CMD`, `YTDLP_JS_RUNTIME`, `YTDLP_POT_PROVIDER_URL`, `FFPROBE_CMD`,
+`VIDEO_FONT_FILE`, `OWNER_NUMBER`/`OWNER_JID`.
+
+**YouTube bot check:** YouTube often answers datacenter IPs with
+"Sign in to confirm you're not a bot" even for public videos. The bot
+reports that honestly as a server block, never as "private". Two
+no-account helpers: set `YTDLP_JS_RUNTIME=deno:/home/ubuntu/.local/bin/deno`
+(deno via pipx) so yt-dlp has a JS runtime, and run the
+[bgutil PO-token provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider)
+HTTP server on `127.0.0.1:4416` with its plugin injected into the pipx
+yt-dlp environment (`pipx inject yt-dlp bgutil-ytdlp-pot-provider`), then
+set `YTDLP_POT_PROVIDER_URL=http://127.0.0.1:4416`. Upstream is explicit
+that a PO token does not guarantee bypassing IP-based bot checks; if
+YouTube still blocks the server, the bot says so plainly. No cookies or
+Google account are used.
 
 Privacy: for summary videos the audio goes to the transcription
 provider and the transcript to the LLM provider — the same providers

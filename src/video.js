@@ -38,6 +38,12 @@ function videoConfig(env = process.env) {
   return {
     enabled: !/^(0|false|no|off)$/i.test(String(env.VIDEO_ENABLED || '').trim()),
     ytdlpCmd: String(env.YTDLP_CMD || '').trim() || 'yt-dlp',
+    // Optional JS runtime for yt-dlp YouTube extraction, e.g.
+    // deno:/home/ubuntu/.local/bin/deno (passed as --js-runtimes).
+    ytdlpJsRuntime: String(env.YTDLP_JS_RUNTIME || '').trim(),
+    // Optional bgutil PO-token provider HTTP server base URL, e.g.
+    // http://127.0.0.1:4416. YouTube only; no account/cookies involved.
+    ytdlpPotProviderUrl: String(env.YTDLP_POT_PROVIDER_URL || '').trim().replace(/\/$/, ''),
     ffmpegCmd: String(env.FFMPEG_CMD || '').trim() || 'ffmpeg',
     ffprobeCmd: String(env.FFPROBE_CMD || '').trim() || 'ffprobe',
     fontFile: String(env.VIDEO_FONT_FILE || '').trim(),
@@ -173,14 +179,40 @@ function cleanTitle(title, fallback = 'Video') {
 
 // ---- yt-dlp / ffmpeg argument builders (pure) ----
 
-function ytdlpMetadataArgs(url) {
-  return ['--no-playlist', '--no-warnings', '--skip-download',
+function isYouTubeUrl(url) {
+  try {
+    const host = new URL(String(url || '')).hostname.toLowerCase();
+    return host === 'youtu.be' || host === 'youtube.com' ||
+      host.endsWith('.youtube.com') || host === 'youtube-nocookie.com' ||
+      host.endsWith('.youtube-nocookie.com');
+  } catch { return false; }
+}
+
+// Shared yt-dlp flags. --no-cookies always: no account is ever used.
+// Optional JS runtime (YTDLP_JS_RUNTIME) and bgutil PO-token provider
+// (YTDLP_POT_PROVIDER_URL, YouTube only) help when YouTube bot-checks
+// datacenter IPs; neither guarantees bypassing an IP-based block.
+function ytdlpCommonArgs(url, cfg) {
+  const args = ['--no-playlist', '--no-warnings', '--no-cookies'];
+  const runtime = String((cfg && cfg.ytdlpJsRuntime) || '').trim();
+  if (/^[a-z0-9_-]+(:[^\s;]+)?$/i.test(runtime)) {
+    args.push('--js-runtimes', runtime);
+  }
+  const potUrl = String((cfg && cfg.ytdlpPotProviderUrl) || '').trim();
+  if (potUrl && isYouTubeUrl(url) && /^https?:\/\/[^\s;]+$/i.test(potUrl)) {
+    args.push('--extractor-args', `youtubepot-bgutilhttp:base_url=${potUrl}`);
+  }
+  return args;
+}
+
+function ytdlpMetadataArgs(url, cfg) {
+  return [...ytdlpCommonArgs(url, cfg), '--skip-download',
     '--dump-single-json', '--socket-timeout', '30', '--retries', '2',
-    '--no-cookies', '--', url];
+    '--', url];
 }
 
 function ytdlpDownloadArgs(url, outTemplate, cfg) {
-  return ['--no-playlist', '--no-warnings', '--no-cookies',
+  return [...ytdlpCommonArgs(url, cfg),
     '--socket-timeout', '30', '--retries', '3',
     '--max-filesize', `${Math.floor(cfg.maxSourceMb)}M`,
     '-f', 'bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/b',
@@ -189,7 +221,7 @@ function ytdlpDownloadArgs(url, outTemplate, cfg) {
 }
 
 function ytdlpAudioArgs(url, outTemplate, cfg) {
-  return ['--no-playlist', '--no-warnings', '--no-cookies',
+  return [...ytdlpCommonArgs(url, cfg),
     '--socket-timeout', '30', '--retries', '3',
     '--max-filesize', `${Math.max(Math.floor(cfg.maxSourceMb), 256)}M`,
     '-f', 'ba/b', '--extract-audio', '--audio-format', 'mp3',
@@ -335,6 +367,9 @@ function parseVideoScript(raw) {
 
 function friendlyYtdlpError(stderr) {
   const s = String(stderr || '');
+  if (/confirm you.?re not a bot|not a bot|bot check/i.test(s)) {
+    return 'YouTube is blocking the server right now (bot check). The video may be public — try again later, or send the link from another platform.';
+  }
   if (/private video|login required|sign in|members.only|age.restricted|confirm your age/i.test(s)) {
     return 'That video is private, age-restricted, or needs a login, so I cannot fetch it. Public links only.';
   }
@@ -452,7 +487,7 @@ function createVideoService(deps = {}) {
   }
 
   async function fetchMetadata(url) {
-    const { stdout } = await runTool(cfg.ytdlpCmd, ytdlpMetadataArgs(url),
+    const { stdout } = await runTool(cfg.ytdlpCmd, ytdlpMetadataArgs(url, cfg),
       { timeout: 90000 }, 'yt-dlp');
     let meta;
     try { meta = JSON.parse(stdout); } catch { throw new Error('Could not read that video\'s details.'); }
@@ -731,6 +766,6 @@ module.exports = {
   formatDuration, ytdlpMetadataArgs, ytdlpDownloadArgs, ytdlpAudioArgs,
   ffmpegCompressArgs, ffmpegSummaryArgs, targetVideoKbps, wrapText,
   buildSrt, srtTimestamp, videoScriptPrompt, parseVideoScript,
-  friendlyYtdlpError, normalizeJid, ownerJidFromEnv, isOwner, findFontFile,
+  friendlyYtdlpError, isYouTubeUrl, ytdlpCommonArgs, normalizeJid, ownerJidFromEnv, isOwner, findFontFile,
   EDGE_VOICES,
 };

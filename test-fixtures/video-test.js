@@ -104,7 +104,27 @@ check('parseVideoScript strict + tolerant', () => {
   const p = video.videoScriptPrompt({ title: 'T', source: 'Youtube', durationSeconds: 900, transcript: 'hello' });
   assert.ok(p.system.includes('150-220 words') && p.user.includes('15:00'));
 });
+check('js runtime + PO-token args only when configured, YouTube only', () => {
+  const potCfg = video.videoConfig({
+    YTDLP_JS_RUNTIME: 'deno:/home/ubuntu/.local/bin/deno',
+    YTDLP_POT_PROVIDER_URL: 'http://127.0.0.1:4416',
+  });
+  const meta = video.ytdlpMetadataArgs('https://youtu.be/QGIY1frbVik', potCfg).join(' ');
+  assert.ok(meta.includes('--js-runtimes deno:/home/ubuntu/.local/bin/deno'));
+  assert.ok(meta.includes('--extractor-args youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416'));
+  assert.ok(meta.includes('--no-cookies'));
+  const tt = video.ytdlpDownloadArgs('https://www.tiktok.com/@x/video/1', '/tmp/v.%(ext)s', potCfg).join(' ');
+  assert.ok(!tt.includes('youtubepot-bgutilhttp'), 'no POT args for non-YouTube');
+  assert.ok(tt.includes('--js-runtimes'));
+  const plain = video.ytdlpAudioArgs('https://youtu.be/a', '/tmp/a.%(ext)s', cfg).join(' ');
+  assert.ok(!plain.includes('--js-runtimes') && !plain.includes('youtubepot'));
+  assert.ok(video.isYouTubeUrl('https://music.youtube.com/watch?v=x'));
+  assert.ok(!video.isYouTubeUrl('https://notyoutube.com/watch?v=x'));
+});
 check('friendlyYtdlpError plain messages', () => {
+  const bot = video.friendlyYtdlpError("ERROR: [youtube] QGIY1frbVik: Sign in to confirm you're not a bot. Use --cookies");
+  assert.ok(bot.includes('blocking the server') && bot.includes('bot check'));
+  assert.ok(!/private/i.test(bot), 'bot check must never be called private');
   assert.ok(video.friendlyYtdlpError('ERROR: Private video').includes('private'));
   assert.ok(video.friendlyYtdlpError('ERROR: Unsupported URL').includes('do not know'));
   assert.ok(video.friendlyYtdlpError('ERROR: DRM protected').includes('DRM'));
